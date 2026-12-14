@@ -5,6 +5,7 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import hashlib
+import copy
 import os
 
 import pytest
@@ -48,7 +49,7 @@ def make_unit_file(params=None):
 
 def test_resolve_scope_system_defaults():
     unit_file = make_unit_file()
-    base, owner, group = unit_file.resolve_scope("system", None, None, None, None)
+    base, owner, group = unit_file._resolve_scope("system", None, None, None, None)
 
     assert base == "/lib/systemd/system"
     assert owner == "root"
@@ -67,7 +68,7 @@ def test_resolve_scope_user_defaults(monkeypatch):
     monkeypatch.setattr(uf.grp, "getgrgid", lambda gid: _GR())
 
     unit_file = make_unit_file()
-    base, owner, group = unit_file.resolve_scope(
+    base, owner, group = unit_file._resolve_scope(
         "user", "alice", None, None, None
     )
 
@@ -88,7 +89,7 @@ def test_resolve_scope_user_explicit_values_win(monkeypatch):
     monkeypatch.setattr(uf.grp, "getgrgid", lambda gid: _GR())
 
     unit_file = make_unit_file()
-    result = unit_file.resolve_scope(
+    result = unit_file._resolve_scope(
         "user", "alice", "/custom/units", "service-owner", "service-group"
     )
 
@@ -103,7 +104,7 @@ def test_resolve_scope_unknown_user_fails(monkeypatch):
     unit_file = make_unit_file()
 
     with pytest.raises(SystemExit):
-        unit_file.resolve_scope("user", "ghost", None, None, None)
+        unit_file._resolve_scope("user", "ghost", None, None, None)
 
     assert "ghost" in unit_file.module.fail_args["msg"]
 
@@ -141,7 +142,7 @@ def test_ensure_directory_assigns_owner_group_and_mode(tmp_path):
     unit_file.group = "users"
     directory = tmp_path / "config" / "systemd" / "user"
 
-    unit_file.ensure_directory(str(directory))
+    unit_file._ensure_directory(str(directory))
 
     assert directory.is_dir()
     assert [call[1] for call in unit_file.module.owner_calls] == ["alice"] * 3
@@ -245,3 +246,164 @@ def test_run_writes_user_unit_and_drop_in_with_target_ownership(monkeypatch, tmp
     assert any(call[:2] == (unit_path, "users") for call in module.group_calls)
     assert any(call[:2] == (drop_in_path, "alice") for call in module.owner_calls)
     assert any(call[:2] == (drop_in_path, "users") for call in module.group_calls)
+
+
+# ---------------------------------------------------------------------------
+# run(): change aggregation, input immutability and `overwrite`
+# ---------------------------------------------------------------------------
+
+
+class _HashChecksum:
+    def __init__(self, module=None):
+        pass
+
+    def checksum_from_file(self, path):
+        if not os.path.exists(path):
+            return None
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+
+
+@pytest.fixture
+def user_env(monkeypatch, tmp_path):
+    """Hermetic user scope below tmp_path; returns (base_path, params factory)."""
+
+    class _PW:
+        pw_dir = str(tmp_path / "home")
+        pw_gid = 1001
+
+    class _GR:
+        gr_name = "users"
+
+    monkeypatch.setattr(uf.pwd, "getpwnam", lambda name: _PW())
+    monkeypatch.setattr(uf.grp, "getgrgid", lambda gid: _GR())
+    monkeypatch.setattr(uf, "Checksum", _HashChecksum)
+
+    base_path = str(tmp_path / "units")
+
+    def params(drop_ins=None, unit_file=None, overwrite=True, state="present"):
+        return {
+            "unit_type": "service",
+            "name": "backup",
+            "state": state,
+            "overwrite": overwrite,
+            "scope": "user",
+            "user": "alice",
+            "path": base_path,
+            "owner": None,
+            "group": None,
+            "drop_ins": drop_ins if drop_ins is not None else [],
+            "unit_file": unit_file if unit_file is not None else {},
+        }
+
+    return base_path, params
+
+
+def _drop_in(name, value):
+    return {"name": name, "state": "present", "Service": {"Environment": [value]}}
+
+
+_UNIT = {"Unit": {"Description": "Per-user backup"}}
+
+
+def _run(params):
+    return SystemdUnitFile(FakeModule(copy.deepcopy(params))).run()
+
+
+def test_run_is_idempotent(user_env):
+    _, params = user_env
+    p = params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT)
+
+    assert _run(p)["changed"]
+    assert not _run(p)["changed"]
+
+
+def test_run_reports_change_when_only_drop_in_changes(user_env):
+    _, params = user_env
+    _run(params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT))
+
+    result = _run(params(drop_ins=[_drop_in("env", "A=2")], unit_file=_UNIT))
+
+    assert result["changed"]
+
+
+def test_run_reports_change_when_earlier_drop_in_changes(user_env):
+    _, params = user_env
+    _run(params(drop_ins=[_drop_in("first", "A=1"), _drop_in("second", "B=1")]))
+
+    result = _run(
+        params(drop_ins=[_drop_in("first", "A=2"), _drop_in("second", "B=1")])
+    )
+
+    assert result["changed"]
+
+
+def test_run_does_not_mutate_module_params(user_env):
+    _, params = user_env
+    p = params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT)
+    module = FakeModule(copy.deepcopy(p))
+
+    SystemdUnitFile(module).run()
+
+    assert module.params == p
+
+
+def test_overwrite_false_keeps_existing_files(user_env):
+    base_path, params = user_env
+    unit_path = os.path.join(base_path, "backup.service")
+    drop_in_path = os.path.join(base_path, "backup.service.d", "env.conf")
+    os.makedirs(os.path.dirname(drop_in_path))
+    for path in (unit_path, drop_in_path):
+        with open(path, "w") as fh:
+            fh.write("# hand-made\n")
+
+    result = _run(
+        params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT, overwrite=False)
+    )
+
+    assert not result["changed"]
+    for path in (unit_path, drop_in_path):
+        with open(path) as fh:
+            assert fh.read() == "# hand-made\n"
+
+
+def test_overwrite_false_still_creates_missing_files(user_env):
+    base_path, params = user_env
+
+    result = _run(params(unit_file=_UNIT, overwrite=False))
+
+    assert result["changed"]
+    assert os.path.exists(os.path.join(base_path, "backup.service"))
+
+
+def test_overwrite_true_replaces_existing_file(user_env):
+    base_path, params = user_env
+    unit_path = os.path.join(base_path, "backup.service")
+    os.makedirs(base_path)
+    with open(unit_path, "w") as fh:
+        fh.write("# hand-made\n")
+
+    result = _run(params(unit_file=_UNIT, overwrite=True))
+
+    assert result["changed"]
+    with open(unit_path) as fh:
+        assert "Per-user backup" in fh.read()
+
+
+def test_overwrite_defaults_to_true():
+    captured = {}
+
+    class _StopModule(Exception):
+        pass
+
+    def fake_module(argument_spec, **kwargs):
+        captured.update(argument_spec)
+        raise _StopModule
+
+    import unittest.mock as mock
+
+    with mock.patch.object(uf, "AnsibleModule", fake_module):
+        with pytest.raises(_StopModule):
+            uf.main()
+
+    assert captured["overwrite"]["default"] is True
