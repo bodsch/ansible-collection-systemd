@@ -7,6 +7,8 @@ __metaclass__ = type
 import hashlib
 import copy
 import os
+import stat
+import tempfile
 
 import pytest
 
@@ -150,8 +152,11 @@ def test_ensure_directory_assigns_owner_group_and_mode(tmp_path):
     assert [call[1] for call in unit_file.module.mode_calls] == ["0755"] * 3
 
 
-def test_changed_reconciles_ownership_when_content_is_unchanged(monkeypatch, tmp_path):
+def test_install_reconciles_ownership_when_content_is_unchanged(monkeypatch, tmp_path):
     class _Checksum:
+        def checksum(self, plaintext):
+            return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
+
         def checksum_from_file(self, path):
             with open(path, "rb") as unit_file:
                 return hashlib.sha256(unit_file.read()).hexdigest()
@@ -170,10 +175,8 @@ def test_changed_reconciles_ownership_when_content_is_unchanged(monkeypatch, tmp
     monkeypatch.setattr(module, "set_group_if_different", set_group)
 
     destination = tmp_path / "backup.service"
-    temporary = tmp_path / "backup.service.tmp"
-    content = b"[Unit]\nDescription=Backup\n"
-    destination.write_bytes(content)
-    temporary.write_bytes(content)
+    content = "[Unit]\nDescription=Backup\n"
+    destination.write_text(content)
 
     unit_file = make_unit_file()
     unit_file.module = module
@@ -181,12 +184,12 @@ def test_changed_reconciles_ownership_when_content_is_unchanged(monkeypatch, tmp
     unit_file.group = "users"
     unit_file.checksum = _Checksum()
 
-    result = unit_file._SystemdUnitFile__changed(str(temporary), str(destination))
+    result = unit_file._SystemdUnitFile__install(content, str(destination))
 
     assert result["changed"]
     assert module.owner_calls == [(str(destination), "alice", False)]
     assert module.group_calls == [(str(destination), "users", False)]
-    assert destination.read_bytes() == content
+    assert destination.read_text() == content
 
 
 def test_run_writes_user_unit_and_drop_in_with_target_ownership(monkeypatch, tmp_path):
@@ -200,6 +203,9 @@ def test_run_writes_user_unit_and_drop_in_with_target_ownership(monkeypatch, tmp
     class _Checksum:
         def __init__(self, module):
             pass
+
+        def checksum(self, plaintext):
+            return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
 
         def checksum_from_file(self, path):
             if not os.path.exists(path):
@@ -256,6 +262,9 @@ def test_run_writes_user_unit_and_drop_in_with_target_ownership(monkeypatch, tmp
 class _HashChecksum:
     def __init__(self, module=None):
         pass
+
+    def checksum(self, plaintext):
+        return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
 
     def checksum_from_file(self, path):
         if not os.path.exists(path):
@@ -407,3 +416,75 @@ def test_overwrite_defaults_to_true():
             uf.main()
 
     assert captured["overwrite"]["default"] is True
+
+
+# ---------------------------------------------------------------------------
+# atomic write path
+# ---------------------------------------------------------------------------
+
+
+def _mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def test_run_does_not_use_a_temporary_directory(user_env, monkeypatch):
+    _, params = user_env
+
+    def _no_mkdtemp(*args, **kwargs):
+        raise AssertionError("tempfile.mkdtemp() must not be used")
+
+    monkeypatch.setattr(tempfile, "mkdtemp", _no_mkdtemp)
+
+    assert _run(params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT))["changed"]
+
+
+def test_new_files_get_mode_0644(user_env):
+    base_path, params = user_env
+
+    _run(params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT))
+
+    assert _mode(os.path.join(base_path, "backup.service")) == 0o644
+    assert _mode(os.path.join(base_path, "backup.service.d", "env.conf")) == 0o644
+
+
+def test_overwrite_keeps_mode_of_existing_file(user_env):
+    base_path, params = user_env
+    unit_path = os.path.join(base_path, "backup.service")
+    os.makedirs(base_path)
+    with open(unit_path, "w") as fh:
+        fh.write("# hand-made\n")
+    os.chmod(unit_path, 0o640)
+
+    assert _run(params(unit_file=_UNIT))["changed"]
+
+    assert _mode(unit_path) == 0o640
+
+
+def test_run_leaves_no_staging_files_behind(user_env):
+    base_path, params = user_env
+
+    _run(params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT))
+
+    assert sorted(os.listdir(base_path)) == ["backup.service", "backup.service.d"]
+    assert os.listdir(os.path.join(base_path, "backup.service.d")) == ["env.conf"]
+
+
+def test_failed_write_keeps_existing_file_intact(user_env, monkeypatch):
+    base_path, params = user_env
+    unit_path = os.path.join(base_path, "backup.service")
+    os.makedirs(base_path)
+    with open(unit_path, "w") as fh:
+        fh.write("# hand-made\n")
+
+    # a non-str payload makes fh.write() raise inside the AtomicFileWriter context
+    monkeypatch.setattr(
+        SystemdUnitFile, "_SystemdUnitFile__template", lambda self, data: 42
+    )
+    monkeypatch.setattr(_HashChecksum, "checksum", lambda self, plaintext: "x")
+
+    with pytest.raises(TypeError):
+        _run(params(unit_file=_UNIT))
+
+    with open(unit_path) as fh:
+        assert fh.read() == "# hand-made\n"
+    assert os.listdir(base_path) == ["backup.service"]

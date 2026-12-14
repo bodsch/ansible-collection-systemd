@@ -23,7 +23,7 @@ tags:
   - system
 
 dependencies:
-  bodsch.core: ">=2.13.5"
+  bodsch.core: ">=2.14"
 
 repository: https://github.com/bodsch/ansible-collection-systemd
 documentation: https://github.com/bodsch/ansible-collection-systemd/README.md

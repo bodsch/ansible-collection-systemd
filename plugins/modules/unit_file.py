@@ -10,8 +10,7 @@ from __future__ import annotations
 import grp
 import os
 import pwd
-import shutil
-import tempfile
+import stat
 from typing import Any, Dict, List, Optional, Tuple
 
 from ansible.module_utils.basic import AnsibleModule
@@ -256,9 +255,10 @@ class SystemdUnitFile:
 
     The unit file is written to ``<base_path>/<name>.<unit_type>``, drop-ins
     to ``<drop_in_base_path>/<name>.<unit_type>.d/<drop-in>.conf``. Content is
-    rendered from ``UNIT_TPL`` into a private temporary directory first and only
-    moved into place if its checksum differs from the existing file, so repeated
-    runs are idempotent.
+    rendered from ``UNIT_TPL`` in memory and only written if its checksum differs
+    from the existing file, so repeated runs are idempotent. Writes go through
+    ``AtomicFileWriter``: readers (e.g. systemd) see either the old or the new
+    file, never a partially written one.
 
     Attributes:
         module: The active AnsibleModule instance.
@@ -312,13 +312,9 @@ class SystemdUnitFile:
             else "/etc/systemd/system"
         )
 
-        self.tmp_directory = None
-
     def run(self) -> Dict[str, Any]:
         """
         Execute the module according to ``state``.
-
-        The temporary render directory is always removed, also on errors.
 
         Returns:
             The module result with ``changed``, ``failed`` and, if available,
@@ -326,23 +322,12 @@ class SystemdUnitFile:
         """
         self.module.log("SystemdUnitFile::run()")
 
-        result = dict(
-            failed=False,
-            changed=False,
-        )
+        self.checksum = Checksum(self.module)
 
-        try:
-            self.checksum = Checksum(self.module)
+        if self.state == "absent":
+            return self.clean_unit_files()
 
-            if self.state == "absent":
-                result = self.clean_unit_files()
-            else:
-                result = self.create_unit_files()
-
-            return result
-        finally:
-            if self.tmp_directory and os.path.exists(self.tmp_directory):
-                shutil.rmtree(self.tmp_directory)
+        return self.create_unit_files()
 
     def create_unit_files(self) -> Dict[str, Any]:
         """
@@ -359,9 +344,6 @@ class SystemdUnitFile:
 
         has_drop_ins = isinstance(self.drop_ins, list) and len(self.drop_ins) > 0
         has_unit_file = isinstance(self.unit_file, dict) and len(self.unit_file) > 0
-
-        if has_drop_ins or has_unit_file:
-            self.tmp_directory = tempfile.mkdtemp(prefix="systemd_unit.")
 
         if has_drop_ins:
             result_state.extend(self.create_drop_in(self.drop_ins))
@@ -443,14 +425,8 @@ class SystemdUnitFile:
             unit_file = os.path.join(service_name, f"{name}.conf")
 
             if state == "present":
-                file_temporary = os.path.join(self.tmp_directory, f"{name}.conf")
-
                 content = self.__template(drop_in)
-
-                with open(file_temporary, "w", encoding="utf-8") as fh:
-                    fh.write(content)
-
-                result_state.append({unit_file: self.__changed(file_temporary, unit_file)})
+                result_state.append({unit_file: self.__install(content, unit_file)})
 
             else:
                 result_state.append({unit_file: self.__remove_unit(unit_file)})
@@ -466,83 +442,76 @@ class SystemdUnitFile:
                 ``Service``, ...), values the options of that section.
 
         Returns:
-            The result of ``__changed()``, or an unchanged result if
+            The result of ``__install()``, or an unchanged result if
             ``state`` is not ``present``.
         """
         self.module.log(f"SystemdUnitFile::create_unit_file(data: {data})")
 
-        unit_file = self.unit_file_path
-        file_temporary = os.path.join(
-            self.tmp_directory, f"{self.name}.{self.unit_type}"
-        )
+        if self.state != "present":
+            return dict(changed=False, failed=False)
 
-        if self.state == "present":
-            data = self.__template(data)
+        content = self.__template(data)
 
-            with AtomicFileWriter(destination=file_temporary, mode="w", encoding="utf-8") as fh:
-                fh.write(data)
+        return self.__install(content, self.unit_file_path)
 
-            result = self.__changed(file_temporary, unit_file)
-        else:
-            result = dict(changed=False, failed=False)
-
-        return result
-
-    def __changed(self, file_temporary: str, unit_file: str) -> Dict[str, Any]:
+    def __install(self, content: str, unit_file: str) -> Dict[str, Any]:
         """
-        Install a rendered file if its content differs and reconcile ownership.
+        Write ``content`` to ``unit_file`` if it differs and reconcile ownership.
 
         If the destination exists and ``overwrite`` is disabled, it is left
         untouched (content and ownership) and the result is unchanged.
-        Otherwise the rendered file replaces the destination when the checksums
-        differ, and owner and group are applied in either case.
+        Otherwise the file is replaced atomically when the checksums differ,
+        and owner and group are applied in either case.
+
+        The file mode is set on the staged file before it replaces the
+        destination: an existing file keeps its mode, a new file gets
+        ``0644``. Without this, the ``0600`` of the staging file created by
+        ``AtomicFileWriter`` would end up on the unit file.
 
         Args:
-            file_temporary: Path of the freshly rendered file.
+            content: Rendered file content.
             unit_file: Destination path.
 
         Returns:
             A result with ``changed`` and ``msg``.
         """
-        self.module.log(f"SystemdUnitFile::__changed(file_temporary: {file_temporary}, unit_file: {unit_file})")
+        self.module.log(f"SystemdUnitFile::__install(unit_file: {unit_file})")
 
         old_checksum = self.checksum.checksum_from_file(unit_file)
+        new_file = old_checksum is None
 
-        if old_checksum is not None and not self.overwrite:
+        if not new_file and not self.overwrite:
             return dict(
                 changed=False,
                 msg="The unit-file already exists and 'overwrite' is disabled.",
             )
 
-        new_checksum = self.checksum.checksum_from_file(file_temporary)
-
-        changed = not (new_checksum == old_checksum)
-        new_file = False
-        msg = "The unit-file has not been changed"
-
-        # self.module.log(msg=f"   file_name      {unit_file}")
-        # self.module.log(msg=f"   file_temporary {file_temporary}")
-        # self.module.log(msg=f"   old_checksum   {old_checksum}")
-        # self.module.log(msg=f"   new_checksum   {new_checksum}")
-        # self.module.log(msg=f"   changed        {changed}")
+        changed = self.checksum.checksum(content) != old_checksum
 
         if changed:
-            new_file = old_checksum is None
+            mode = 0o644 if new_file else stat.S_IMODE(os.stat(unit_file).st_mode)
+
+            # AtomicFileWriter would create missing parents without ownership
             self._ensure_directory(os.path.dirname(unit_file))
-            shutil.move(file_temporary, unit_file)
+
+            with AtomicFileWriter(
+                destination=unit_file, mode="w", encoding="utf-8"
+            ) as fh:
+                fh.write(content)
+                os.fchmod(fh.fileno(), mode)
 
         owner_changed = self.module.set_owner_if_different(unit_file, self.owner, False)
         group_changed = self.module.set_group_if_different(unit_file, self.group, False)
         changed = bool(changed or owner_changed or group_changed)
-        if changed:
-            msg = "The unit-file was successfully changed"
 
         if new_file:
             msg = "The unit-file was successfully created"
+        elif changed:
+            msg = "The unit-file was successfully changed"
+        else:
+            msg = "The unit-file has not been changed"
 
-        result = dict(changed=changed, msg=msg)
-
-        return result
+        return dict(changed=changed, msg=msg)
 
     def __remove_unit(self, unit_file: str) -> Dict[str, Any]:
         """
