@@ -85,3 +85,98 @@ def test_service_does_not_modify_the_facts():
     service(facts, "php")
 
     assert facts == SERVICES
+
+
+# ---------------------------------------------------------------------------
+# service_settings - merge role defaults with user settings for a service
+# ---------------------------------------------------------------------------
+
+service_settings = SystemdFilters().filters()["service_settings"]
+
+DEFAULTS = {"service": "systemd-homed", "enabled": True}
+
+
+def test_service_settings_defaults_only():
+    assert service_settings({}, DEFAULTS) == {
+        "service": "systemd-homed",
+        "enabled": True,
+        "state": "started",
+    }
+
+
+def test_service_settings_none_counts_as_empty():
+    assert service_settings(None, DEFAULTS)["state"] == "started"
+
+
+def test_disabling_also_stops_the_service():
+    # only "enabled: false" is set - a disabled but running service is not
+    # what anyone means by "switch it off"
+    assert service_settings({"enabled": False}, DEFAULTS) == {
+        "service": "systemd-homed",
+        "enabled": False,
+        "state": "stopped",
+    }
+
+
+def test_explicit_state_wins():
+    result = service_settings({"enabled": False, "state": "started"}, DEFAULTS)
+
+    assert (result["enabled"], result["state"]) == (False, "started")
+
+
+def test_state_only_keeps_enabled_from_defaults():
+    result = service_settings({"state": "stopped"}, DEFAULTS)
+
+    assert (result["enabled"], result["state"]) == (True, "stopped")
+
+
+def test_defaults_state_is_used_when_the_user_sets_nothing():
+    defaults = {"service": "foo", "enabled": True, "state": "stopped"}
+
+    assert service_settings({}, defaults)["state"] == "stopped"
+
+
+def test_user_enabled_overrides_a_state_from_the_defaults():
+    defaults = {"service": "foo", "enabled": True, "state": "started"}
+
+    assert service_settings({"enabled": False}, defaults)["state"] == "stopped"
+
+
+@pytest.mark.parametrize("value,expected", [("no", False), ("yes", True), ("false", False), (0, False), (1, True)])
+def test_enabled_accepts_ansible_booleans(value, expected):
+    result = service_settings({"enabled": value}, DEFAULTS)
+
+    assert result["enabled"] is expected
+    assert result["state"] == ("started" if expected else "stopped")
+
+
+def test_enabled_defaults_to_true_without_any_setting():
+    assert service_settings({}, {"service": "foo"}) == {
+        "service": "foo",
+        "enabled": True,
+        "state": "started",
+    }
+
+
+def test_service_settings_does_not_modify_its_arguments():
+    custom, defaults = {"enabled": False}, dict(DEFAULTS)
+
+    service_settings(custom, defaults)
+
+    assert custom == {"enabled": False}
+    assert defaults == DEFAULTS
+
+
+@pytest.mark.parametrize("custom", ["systemd-homed", ["enabled"], 42])
+def test_service_settings_rejects_non_dicts(custom):
+    from ansible.errors import AnsibleFilterError
+
+    with pytest.raises(AnsibleFilterError):
+        service_settings(custom, DEFAULTS)
+
+
+def test_service_settings_rejects_invalid_enabled():
+    from ansible.errors import AnsibleFilterError
+
+    with pytest.raises(AnsibleFilterError):
+        service_settings({"enabled": "maybe"}, DEFAULTS)

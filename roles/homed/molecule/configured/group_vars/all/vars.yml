@@ -4,4 +4,8 @@ systemd_homed:
   default_storage: "directory"
   default_filesystem_type: "ext4"
 
+# only "enabled" is set: the role has to derive state=stopped from it
+systemd_homed_system_service:
+  enabled: false
+
 ...

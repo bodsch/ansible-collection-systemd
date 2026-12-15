@@ -14,6 +14,8 @@ tests/
 │   └── unit_file/                # unit files / drop-ins / ownership / validation
 └── unit/plugins/
     ├── test_python_compat.py     # plugins must run on Python 3.10 (Ubuntu 22.04; Debian 12 has 3.11)
+    ├── filter/
+    │   └── test_filters.py       # valid_list / service / service_settings
     ├── module_utils/
     │   ├── test_systemd.py       # SystemdClient with a faked D-Bus (skipped without python3-dbus)
     │   └── test_unit_files.py    # resolve_scope / ensure_directory / install_file / remove_file

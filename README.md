@@ -55,6 +55,22 @@ Documentation for the collection.
 | [bodsch.systemd.service_info](./plugins/modules/service_info.py)           | Locate systemd units by name, glob or regex via D-Bus (read-only). |
 
 
+### Filters
+
+| Name                      | Description |
+|:--------------------------|:----|
+| [bodsch.systemd.service_settings](./plugins/filter/systemd.py) | Merges partial user settings for a service (`service`, `enabled`, `state`) with role defaults; without an explicit `state`, a disabled service is also stopped. |
+| [bodsch.systemd.service](./plugins/filter/systemd.py)          | Finds a unit in `ansible_facts.services` by name prefix and state and returns its name. |
+| [bodsch.systemd.valid_list](./plugins/filter/lists.py)         | Keeps only allowed values of a list, preserving their order. |
+
+Example for a role that lets users switch a service off:
+
+```yaml
+systemd_homed_system_service: >-
+  {{ systemd_homed_system_service
+     | bodsch.systemd.service_settings(systemd_defaults_homed_system_service) }}
+```
+
 ## Installing this collection
 
 You can install the memsource collection with the Ansible Galaxy CLI:

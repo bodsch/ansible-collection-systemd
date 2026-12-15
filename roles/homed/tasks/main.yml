@@ -1,8 +1,43 @@
 ---
 
+- name: detect ansible check_mode
+  bodsch.core.check_mode:
+  register: _check_mode
+
+- name: define running_in_check_mode
+  ansible.builtin.set_fact:
+    running_in_check_mode: '{{ _check_mode.check_mode }}'
+
 - name: merge systemd homed configuration between defaults and custom
   ansible.builtin.set_fact:
     systemd_homed: "{{ systemd_defaults_homed | combine(systemd_homed, recursive=True) }}"
+
+# merges with the defaults; without an explicit state, a disabled service is
+# stopped as well (see the service_settings filter)
+- name: merge systemd homed service settings between defaults and custom
+  ansible.builtin.set_fact:
+    systemd_homed_system_service: >-
+      {{ systemd_homed_system_service
+         | bodsch.systemd.service_settings(systemd_defaults_homed_system_service) }}
+
+- name: gather service facts
+  ansible.builtin.service_facts:
+
+# Debian and Ubuntu ship systemd-homed as a separate package; managing a unit
+# that does not exist would fail the role - also when it should be disabled.
+- name: detect the systemd homed unit
+  ansible.builtin.set_fact:
+    systemd_homed_unit_present: >-
+      {{ (systemd_homed_system_service.service | regex_replace('\.service$', '')) ~ '.service'
+         in ansible_facts.services }}
+
+- name: systemd homed is not installed, service settings are skipped
+  ansible.builtin.debug:
+    msg: >-
+      {{ systemd_homed_system_service.service }} is not installed - only the
+      configuration file is written.
+  when:
+    - not systemd_homed_unit_present
 
 - name: create systemd homed configuration
   ansible.builtin.template:
@@ -11,17 +46,20 @@
     mode: "0644"
     owner: root
     group: root
+  notify:
+    - restart systemd-homed
 
 - name: restart systemd homed if needed
   ansible.builtin.meta: flush_handlers
 
-- name: ensure systemd homed is enabled on boot
+- name: ensure systemd homed service state
   when:
     - not running_in_check_mode
+    - systemd_homed_unit_present
   become: true
   ansible.builtin.service:
-    name: "{{ systemd_homed_system_service.service | default('systemd-homed') }}"
-    state: "{{ systemd_homed_system_service.state | default('started') }}"
-    enabled: "{{ systemd_homed_system_service.enabled | default(true) | bool }}"
+    name: "{{ systemd_homed_system_service.service }}"
+    state: "{{ systemd_homed_system_service.state }}"
+    enabled: "{{ systemd_homed_system_service.enabled | bool }}"
 
 ...
