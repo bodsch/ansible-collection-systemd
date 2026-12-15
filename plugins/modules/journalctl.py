@@ -1,5 +1,4 @@
 #!/usr/bin/python3
-# -*- coding: utf-8 -*-
 
 # (c) 2020-2026, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -17,7 +16,7 @@ from __future__ import annotations
 
 import json
 import shlex
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -218,8 +217,8 @@ changed:
 
 # ---------------------------------------------------------------------------------------
 
-_FORBIDDEN_EXTRA_ARGS: Tuple[str, ...] = ("-f", "--follow")
-_JSON_FORMATS: Tuple[str, ...] = ("json", "json-pretty")
+_FORBIDDEN_EXTRA_ARGS: tuple[str, ...] = ("-f", "--follow")
+_JSON_FORMATS: tuple[str, ...] = ("json", "json-pretty")
 
 
 class JournalCtl:
@@ -238,31 +237,31 @@ class JournalCtl:
         self.module: AnsibleModule = module
         self._journalctl: str = module.get_bin_path("journalctl", required=True)
 
-        params: Dict[str, Any] = module.params
+        params: dict[str, Any] = module.params
 
-        self.units: List[str] = self._merge_scalar_and_list(
+        self.units: list[str] = self._merge_scalar_and_list(
             params.get("unit"), params.get("units")
         )
-        self.identifiers: List[str] = self._merge_scalar_and_list(
+        self.identifiers: list[str] = self._merge_scalar_and_list(
             params.get("identifier"), params.get("identifiers")
         )
 
-        self.lines: Optional[int] = params.get("lines")
+        self.lines: int | None = params.get("lines")
         self.reverse: bool = bool(params.get("reverse"))
-        self.since: Optional[str] = params.get("since")
-        self.until: Optional[str] = params.get("until")
-        self.priority: Optional[str] = params.get("priority")
-        self.grep: Optional[str] = params.get("grep")
-        self.boot: Optional[str] = params.get("boot")
-        self.output: Optional[str] = params.get("output")
-        self.cursor: Optional[str] = params.get("cursor")
-        self.after_cursor: Optional[str] = params.get("after_cursor")
+        self.since: str | None = params.get("since")
+        self.until: str | None = params.get("until")
+        self.priority: str | None = params.get("priority")
+        self.grep: str | None = params.get("grep")
+        self.boot: str | None = params.get("boot")
+        self.output: str | None = params.get("output")
+        self.cursor: str | None = params.get("cursor")
+        self.after_cursor: str | None = params.get("after_cursor")
         self.no_pager: bool = bool(params.get("no_pager"))
-        self.arguments: List[str] = list(params.get("arguments") or [])
+        self.arguments: list[str] = list(params.get("arguments") or [])
 
     # -- public API ----------------------------------------------------------------------
 
-    def run(self) -> Dict[str, Any]:
+    def run(self) -> dict[str, Any]:
         """
         Build the command line, invoke ``journalctl`` and assemble the
         result dict.
@@ -273,13 +272,13 @@ class JournalCtl:
         """
         self._reject_forbidden_args()
 
-        args: List[str] = self._build_args()
+        args: list[str] = self._build_args()
         rc, out, err = self._exec(args)
 
         out = out or ""
         err = err or ""
 
-        result: Dict[str, Any] = dict(
+        result: dict[str, Any] = dict(
             rc=rc,
             cmd=self._quote_cmd(args),
             stdout=out,
@@ -310,9 +309,9 @@ class JournalCtl:
 
     @staticmethod
     def _merge_scalar_and_list(
-        scalar: Optional[str],
-        plural: Optional[List[str]],
-    ) -> List[str]:
+        scalar: str | None,
+        plural: list[str] | None,
+    ) -> list[str]:
         """
         Merge a scalar and a list-valued variant of the same logical option.
 
@@ -322,7 +321,7 @@ class JournalCtl:
         :param plural: List of values or ``None``.
         :returns: List of values.
         """
-        out: List[str] = []
+        out: list[str] = []
         seen: set = set()
         if scalar:
             out.append(scalar)
@@ -345,13 +344,13 @@ class JournalCtl:
                     msg=f"Argument {arg!r} is not allowed in 'arguments'"
                 )
 
-    def _build_args(self) -> List[str]:
+    def _build_args(self) -> list[str]:
         """
         Assemble the ``journalctl`` argument vector from instance state.
 
         :returns: Argument vector suitable for :func:`run_command`.
         """
-        args: List[str] = [self._journalctl]
+        args: list[str] = [self._journalctl]
 
         if self.no_pager:
             args.append("--no-pager")
@@ -395,7 +394,7 @@ class JournalCtl:
         args.extend(self.arguments)
         return args
 
-    def _exec(self, args: List[str]) -> Tuple[int, str, str]:
+    def _exec(self, args: list[str]) -> tuple[int, str, str]:
         """
         Run ``journalctl`` and capture rc/stdout/stderr.
 
@@ -410,7 +409,7 @@ class JournalCtl:
         return rc, out, err
 
     @staticmethod
-    def _quote_cmd(args: List[str]) -> str:
+    def _quote_cmd(args: list[str]) -> str:
         """
         Shell-quote an argument vector for display purposes.
 
@@ -422,7 +421,7 @@ class JournalCtl:
         return " ".join(shlex.quote(a) for a in args)
 
     @staticmethod
-    def _parse_json_entries(out: str) -> List[Dict[str, Any]]:
+    def _parse_json_entries(out: str) -> list[dict[str, Any]]:
         """
         Parse ``journalctl --output=json`` NDJSON stdout into a list.
 
@@ -433,7 +432,7 @@ class JournalCtl:
         :param out: Raw stdout from ``journalctl``.
         :returns: List of parsed entries.
         """
-        entries: List[Dict[str, Any]] = []
+        entries: list[dict[str, Any]] = []
         for raw in out.splitlines():
             line = raw.strip()
             if not line or not line.startswith("{"):
@@ -445,7 +444,7 @@ class JournalCtl:
         return entries
 
     @staticmethod
-    def _extract_cursor(entries: List[Dict[str, Any]]) -> Optional[str]:
+    def _extract_cursor(entries: list[dict[str, Any]]) -> str | None:
         """
         Return the ``__CURSOR`` of the chronologically last entry, if any.
 
@@ -469,7 +468,7 @@ def main() -> None:
     Module entry point. Wires up the argument spec and delegates to
     :class:`JournalCtl`.
     """
-    argument_spec: Dict[str, Any] = dict(
+    argument_spec: dict[str, Any] = dict(
         unit=dict(required=False, type="str"),
         units=dict(required=False, type="list", elements="str"),
         identifier=dict(required=False, type="str"),

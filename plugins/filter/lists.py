@@ -6,7 +6,7 @@ from ansible.utils.display import Display
 display = Display()
 
 
-class FilterModule(object):
+class FilterModule:
     """ """
 
     def filters(self):

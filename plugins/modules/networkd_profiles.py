@@ -1,5 +1,4 @@
 #!/usr/bin/python3
-# -*- coding: utf-8 -*-
 
 # (c) 2020-2026, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -23,16 +22,19 @@ from __future__ import annotations
 import os
 import shutil
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.bodsch.core.plugins.module_utils.checksum import Checksum
 from ansible_collections.bodsch.core.plugins.module_utils.directory import (
     create_directory,
 )
-
-from ansible_collections.bodsch.systemd.plugins.module_utils.networkd.renderer import NetworkdRenderer
-from ansible_collections.bodsch.systemd.plugins.module_utils.networkd.validator import NetworkdValidator
+from ansible_collections.bodsch.systemd.plugins.module_utils.networkd.renderer import (
+    NetworkdRenderer,
+)
+from ansible_collections.bodsch.systemd.plugins.module_utils.networkd.validator import (
+    NetworkdValidator,
+)
 
 # ---------------------------------------------------------------------------------------
 
@@ -187,7 +189,7 @@ validation:
 
 # ---------------------------------------------------------------------------------------
 
-VALID_TYPES: Tuple[str, ...] = ("link", "netdev", "network")
+VALID_TYPES: tuple[str, ...] = ("link", "netdev", "network")
 
 
 class NetworkdProfiles:
@@ -205,7 +207,7 @@ class NetworkdProfiles:
         """
         self.module: AnsibleModule = module
 
-        self.profiles: Dict[str, Dict[str, Any]] = module.params["profiles"] or {}
+        self.profiles: dict[str, dict[str, Any]] = module.params["profiles"] or {}
         self.directory: str = module.params["directory"]
         self.mode: str = module.params["mode"]
         self.purge: bool = bool(module.params["purge"])
@@ -218,16 +220,16 @@ class NetworkdProfiles:
         )
         self.backup_directory: str = os.path.join(self.tmp_directory, "backup")
 
-        self.checksum: Optional[Checksum] = None
+        self.checksum: Checksum | None = None
         self._mode_octal: int = 0o644
 
         # Per-target backup metadata used for rollback.
         # path -> dict(existed=bool, backup=Optional[str])
-        self._backups: Dict[str, Dict[str, Any]] = {}
+        self._backups: dict[str, dict[str, Any]] = {}
 
     # -- public API ----------------------------------------------------------------------
 
-    def run(self) -> Dict[str, Any]:
+    def run(self) -> dict[str, Any]:
         """
         Process every profile, optionally purge unmanaged files and validate.
 
@@ -245,8 +247,8 @@ class NetworkdProfiles:
             create_directory(directory=self.tmp_directory, mode="0750")
             create_directory(directory=self.backup_directory, mode="0750")
 
-        per_profile: List[Dict[str, Any]] = []
-        managed_paths: List[str] = []
+        per_profile: list[dict[str, Any]] = []
+        managed_paths: list[str] = []
 
         try:
             for profile_type in VALID_TYPES:
@@ -261,11 +263,11 @@ class NetworkdProfiles:
                     per_profile.append(result)
                     managed_paths.append(result["path"])
 
-            purged: List[str] = []
+            purged: list[str] = []
             if self.purge:
                 purged = self._purge(managed_paths)
 
-            validation: Optional[Dict[str, Any]] = None
+            validation: dict[str, Any] | None = None
             if self.validate and not self.module.check_mode:
                 validation = self._validate(per_profile, purged)
 
@@ -275,7 +277,7 @@ class NetworkdProfiles:
 
         any_changed: bool = any(p["changed"] for p in per_profile) or bool(purged)
 
-        result: Dict[str, Any] = dict(
+        result: dict[str, Any] = dict(
             changed=any_changed,
             failed=False,
             profiles=per_profile,
@@ -298,8 +300,8 @@ class NetworkdProfiles:
         self,
         profile_type: str,
         name: str,
-        spec: Dict[str, Any],
-    ) -> Dict[str, Any]:
+        spec: dict[str, Any],
+    ) -> dict[str, Any]:
         """
         Process a single profile entry.
 
@@ -315,7 +317,7 @@ class NetworkdProfiles:
             self.module.fail_json(msg=f"profile {name!r}: invalid state {state!r}")
 
         target: str = os.path.join(self.directory, f"{name}.{profile_type}")
-        base: Dict[str, Any] = dict(
+        base: dict[str, Any] = dict(
             name=name, type=profile_type, path=target, state=state
         )
 
@@ -324,13 +326,13 @@ class NetworkdProfiles:
             base.update(self._remove(target))
             return base
 
-        config: Dict[str, Any] = spec.get("config") or {}
+        config: dict[str, Any] = spec.get("config") or {}
         if not config:
             self.module.fail_json(
                 msg=f"profile {name!r}: 'config' must not be empty when state=present"
             )
 
-        description: Optional[str] = spec.get("description")
+        description: str | None = spec.get("description")
         try:
             rendered: str = NetworkdRenderer.render(config, description)
         except ValueError as exc:
@@ -360,7 +362,7 @@ class NetworkdProfiles:
         if invalid:
             self.module.fail_json(msg=f"Invalid profile name: {name!r}")
 
-    def _diff_only(self, rendered: str, target: str) -> Dict[str, Any]:
+    def _diff_only(self, rendered: str, target: str) -> dict[str, Any]:
         """
         Determine whether ``rendered`` matches the file at ``target``.
 
@@ -382,7 +384,7 @@ class NetworkdProfiles:
             return dict(changed=False, msg="Profile is unchanged.")
         return dict(changed=True, msg="Profile would be updated.")
 
-    def _move_if_changed(self, tmp_file: str, target: str) -> Dict[str, Any]:
+    def _move_if_changed(self, tmp_file: str, target: str) -> dict[str, Any]:
         """
         Replace ``target`` with ``tmp_file`` iff checksums differ.
 
@@ -391,8 +393,8 @@ class NetworkdProfiles:
         :returns: Partial result dict (``changed`` + ``msg``).
         """
         assert self.checksum is not None
-        old_checksum: Optional[str] = self.checksum.checksum_from_file(target)
-        new_checksum: Optional[str] = self.checksum.checksum_from_file(tmp_file)
+        old_checksum: str | None = self.checksum.checksum_from_file(target)
+        new_checksum: str | None = self.checksum.checksum_from_file(tmp_file)
 
         if new_checksum == old_checksum:
             return dict(changed=False, msg="Profile is unchanged.")
@@ -404,7 +406,7 @@ class NetworkdProfiles:
         msg = "Profile was created." if new_file else "Profile was updated."
         return dict(changed=True, msg=msg)
 
-    def _remove(self, target: str) -> Dict[str, Any]:
+    def _remove(self, target: str) -> dict[str, Any]:
         """
         Remove ``target`` if it exists; respect check mode.
 
@@ -417,7 +419,7 @@ class NetworkdProfiles:
             return dict(changed=True, msg=f"Profile '{target}' was removed.")
         return dict(changed=False, msg=f"Profile '{target}' is already absent.")
 
-    def _purge(self, managed_paths: List[str]) -> List[str]:
+    def _purge(self, managed_paths: list[str]) -> list[str]:
         """
         Remove unmanaged profile files from ``self.directory``.
 
@@ -428,8 +430,8 @@ class NetworkdProfiles:
             return []
 
         managed: set = set(managed_paths)
-        suffixes: Tuple[str, ...] = tuple(f".{t}" for t in VALID_TYPES)
-        removed: List[str] = []
+        suffixes: tuple[str, ...] = tuple(f".{t}" for t in VALID_TYPES)
+        removed: list[str] = []
 
         for entry in os.listdir(self.directory):
             path: str = os.path.join(self.directory, entry)
@@ -494,9 +496,9 @@ class NetworkdProfiles:
 
     def _validate(
         self,
-        per_profile: List[Dict[str, Any]],
-        purged: List[str],
-    ) -> Dict[str, Any]:
+        per_profile: list[dict[str, Any]],
+        purged: list[str],
+    ) -> dict[str, Any]:
         """
         Run ``networkctl reload`` and roll back offending profiles per-file.
 
@@ -550,17 +552,17 @@ class NetworkdProfiles:
             )
 
         # -- first reload ---------------------------------------------------
-        cursor: Optional[str] = validator.cursor()
+        cursor: str | None = validator.cursor()
         rc1, out1, err1 = validator.reload()
 
         time.sleep(0.5)
-        journal1: List[str] = validator.collect_journal(cursor)
+        journal1: list[str] = validator.collect_journal(cursor)
         errors1, failing_basenames = validator.parse_errors(journal1)
         unit_failed: bool = validator.is_failed()
 
         reload_failed: bool = (rc1 != 0) or bool(errors1) or unit_failed
 
-        first_attempt: Dict[str, Any] = dict(
+        first_attempt: dict[str, Any] = dict(
             rc=rc1,
             stdout=out1.strip(),
             stderr=err1.strip(),
@@ -578,11 +580,11 @@ class NetworkdProfiles:
             )
 
         # -- determine rollback targets -------------------------------------
-        touched_paths: List[str] = [
+        touched_paths: list[str] = [
             entry["path"] for entry in per_profile if entry["changed"]
         ] + list(purged)
 
-        targets: List[str] = []
+        targets: list[str] = []
         if failing_basenames:
             fail_set = set(failing_basenames)
             targets = [p for p in touched_paths if os.path.basename(p) in fail_set]
@@ -590,7 +592,7 @@ class NetworkdProfiles:
             # Defensive: reload failed but we cannot pin it down to a file.
             targets = list(touched_paths)
 
-        rolled_back: List[str] = [p for p in targets if self._restore(p)]
+        rolled_back: list[str] = [p for p in targets if self._restore(p)]
 
         rolled_back_set = set(rolled_back)
         for entry in per_profile:
@@ -602,16 +604,16 @@ class NetworkdProfiles:
                 ).strip()
 
         # -- second reload --------------------------------------------------
-        cursor2: Optional[str] = validator.cursor()
+        cursor2: str | None = validator.cursor()
         rc2, out2, err2 = validator.reload()
         time.sleep(0.5)
-        journal2: List[str] = validator.collect_journal(cursor2)
+        journal2: list[str] = validator.collect_journal(cursor2)
         errors2, _ = validator.parse_errors(journal2)
         unit_failed2: bool = validator.is_failed()
 
         ok2: bool = (rc2 == 0) and not errors2 and not unit_failed2
 
-        second_attempt: Dict[str, Any] = dict(
+        second_attempt: dict[str, Any] = dict(
             rc=rc2,
             stdout=out2.strip(),
             stderr=err2.strip(),
@@ -637,7 +639,7 @@ def main() -> None:
     Module entry point. Wires up the argument spec and delegates to
     :class:`NetworkdProfiles`.
     """
-    argument_spec: Dict[str, Any] = dict(
+    argument_spec: dict[str, Any] = dict(
         profiles=dict(required=True, type="dict"),
         directory=dict(required=False, type="path", default="/etc/systemd/network"),
         mode=dict(required=False, type="str", default="0644"),

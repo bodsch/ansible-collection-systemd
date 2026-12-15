@@ -1,5 +1,4 @@
 #!/usr/bin/python3
-# -*- coding: utf-8 -*-
 
 # (c) 2020-2023, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -7,18 +6,16 @@
 
 from __future__ import annotations
 
-import grp
 import os
-import pwd
-import stat
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.bodsch.core.plugins.module_utils.atomic_file import (
-    AtomicFileWriter,
-)
-from ansible_collections.bodsch.core.plugins.module_utils.checksum import Checksum
 from ansible_collections.bodsch.core.plugins.module_utils.module_results import results
+from ansible_collections.bodsch.systemd.plugins.module_utils.unit_files import (
+    install_file,
+    remove_file,
+    resolve_scope,
+)
 
 # ---------------------------------------------------------------------------------------
 
@@ -255,10 +252,10 @@ class SystemdUnitFile:
 
     The unit file is written to ``<base_path>/<name>.<unit_type>``, drop-ins
     to ``<drop_in_base_path>/<name>.<unit_type>.d/<drop-in>.conf``. Content is
-    rendered from ``UNIT_TPL`` in memory and only written if its checksum differs
-    from the existing file, so repeated runs are idempotent. Writes go through
-    ``AtomicFileWriter``: readers (e.g. systemd) see either the old or the new
-    file, never a partially written one.
+    rendered from ``UNIT_TPL`` in memory and only written if it differs from
+    the existing file, so repeated runs are idempotent. Writing, ownership and
+    removal are delegated to ``module_utils.unit_files`` (shared with
+    ``systemd_timer``).
 
     Attributes:
         module: The active AnsibleModule instance.
@@ -298,7 +295,8 @@ class SystemdUnitFile:
         self.scope = module.params.get("scope")
         self.user = module.params.get("user")
 
-        self.base_path, self.owner, self.group = self._resolve_scope(
+        self.base_path, self.owner, self.group = resolve_scope(
+            module,
             scope=self.scope,
             user=self.user,
             path=module.params.get("path"),
@@ -312,7 +310,17 @@ class SystemdUnitFile:
             else "/etc/systemd/system"
         )
 
-    def run(self) -> Dict[str, Any]:
+    @property
+    def unit_file_path(self) -> str:
+        """Path of the main unit file: ``<base_path>/<name>.<unit_type>``."""
+        return os.path.join(self.base_path, f"{self.name}.{self.unit_type}")
+
+    @property
+    def drop_in_directory(self) -> str:
+        """Drop-in directory: ``<drop_in_base_path>/<name>.<unit_type>.d``."""
+        return os.path.join(self.drop_in_base_path, f"{self.name}.{self.unit_type}.d")
+
+    def run(self) -> dict[str, Any]:
         """
         Execute the module according to ``state``.
 
@@ -322,14 +330,12 @@ class SystemdUnitFile:
         """
         self.module.log("SystemdUnitFile::run()")
 
-        self.checksum = Checksum(self.module)
-
         if self.state == "absent":
             return self.clean_unit_files()
 
         return self.create_unit_files()
 
-    def create_unit_files(self) -> Dict[str, Any]:
+    def create_unit_files(self) -> dict[str, Any]:
         """
         Write the configured drop-ins and the unit file (``state=present``).
 
@@ -340,22 +346,19 @@ class SystemdUnitFile:
         """
         self.module.log("SystemdUnitFile::create_unit_files()")
 
-        result_state: List[Dict[str, Dict[str, Any]]] = []
+        result_state: list[dict[str, dict[str, Any]]] = []
 
-        has_drop_ins = isinstance(self.drop_ins, list) and len(self.drop_ins) > 0
-        has_unit_file = isinstance(self.unit_file, dict) and len(self.unit_file) > 0
-
-        if has_drop_ins:
+        if isinstance(self.drop_ins, list) and len(self.drop_ins) > 0:
             result_state.extend(self.create_drop_in(self.drop_ins))
 
-        if has_unit_file:
+        if isinstance(self.unit_file, dict) and len(self.unit_file) > 0:
             result_state.append(
                 {self.unit_file_path: self.create_unit_file(self.unit_file)}
             )
 
         return self._summarize(result_state)
 
-    def clean_unit_files(self) -> Dict[str, Any]:
+    def clean_unit_files(self) -> dict[str, Any]:
         """
         Remove files for ``state=absent``.
 
@@ -367,36 +370,30 @@ class SystemdUnitFile:
         """
         self.module.log("SystemdUnitFile::clean_unit_files()")
 
-        result_state: List[Dict[str, Dict[str, Any]]] = []
+        result_state: list[dict[str, dict[str, Any]]] = []
 
-        if isinstance(self.drop_ins, list) and len(self.drop_ins) > 0:
-
-            service_name = os.path.join(
-                self.drop_in_base_path, f"{self.name}.{self.unit_type}.d"
-            )
-
+        if isinstance(self.drop_ins, list):
             for drop_in in self.drop_ins:
-                name = drop_in.get("name")
-                state = drop_in.get("state", "present")
-
-                if state == "absent":
-                    unit_file = os.path.join(service_name, f"{name}.conf")
-                    result_state.append({unit_file: self.__remove_unit(unit_file)})
+                if drop_in.get("state", "present") == "absent":
+                    path = os.path.join(
+                        self.drop_in_directory, f"{drop_in.get('name')}.conf"
+                    )
+                    result_state.append({path: self.__remove_unit(path)})
 
         if isinstance(self.unit_file, dict) and len(self.unit_file) > 0:
-            unit_file = self.unit_file_path
-            result_state.append({unit_file: self.__remove_unit(unit_file)})
+            path = self.unit_file_path
+            result_state.append({path: self.__remove_unit(path)})
 
         return self._summarize(result_state)
 
     def create_drop_in(
-        self, data: List[Dict[str, Any]]
-    ) -> List[Dict[str, Dict[str, Any]]]:
+        self, data: list[dict[str, Any]]
+    ) -> list[dict[str, dict[str, Any]]]:
         """
         Write or remove the given drop-ins.
 
-        The ``<name>.<unit_type>.d`` directory is created with the target
-        ownership if it does not exist yet.
+        The drop-in directory is created (with the target ownership) when the
+        first drop-in is written.
 
         Args:
             data: List of drop-in definitions. Each entry needs a ``name`` and
@@ -409,31 +406,20 @@ class SystemdUnitFile:
         """
         self.module.log(f"SystemdUnitFile::create_drop_in(data: {data})")
 
-        service_name = os.path.join(
-            self.drop_in_base_path, f"{self.name}.{self.unit_type}.d"
-        )
-
-        if not os.path.exists(service_name):
-            self._ensure_directory(service_name)
-
-        result_state: List[Dict[str, Dict[str, Any]]] = []
+        result_state: list[dict[str, dict[str, Any]]] = []
 
         for drop_in in data:
-            name = drop_in.get("name")
-            state = drop_in.get("state", "present")
+            path = os.path.join(self.drop_in_directory, f"{drop_in.get('name')}.conf")
 
-            unit_file = os.path.join(service_name, f"{name}.conf")
-
-            if state == "present":
+            if drop_in.get("state", "present") == "present":
                 content = self.__template(drop_in)
-                result_state.append({unit_file: self.__install(content, unit_file)})
-
+                result_state.append({path: self.__install(content, path)})
             else:
-                result_state.append({unit_file: self.__remove_unit(unit_file)})
+                result_state.append({path: self.__remove_unit(path)})
 
         return result_state
 
-    def create_unit_file(self, data: Dict[str, Any]) -> Dict[str, Any]:
+    def create_unit_file(self, data: dict[str, Any]) -> dict[str, Any]:
         """
         Render and install the main unit file.
 
@@ -454,103 +440,68 @@ class SystemdUnitFile:
 
         return self.__install(content, self.unit_file_path)
 
-    def __install(self, content: str, unit_file: str) -> Dict[str, Any]:
+    def __install(self, content: str, path: str) -> dict[str, Any]:
         """
-        Write ``content`` to ``unit_file`` if it differs and reconcile ownership.
-
-        If the destination exists and ``overwrite`` is disabled, it is left
-        untouched (content and ownership) and the result is unchanged.
-        Otherwise the file is replaced atomically when the checksums differ,
-        and owner and group are applied in either case.
-
-        The file mode is set on the staged file before it replaces the
-        destination: an existing file keeps its mode, a new file gets
-        ``0644``. Without this, the ``0600`` of the staging file created by
-        ``AtomicFileWriter`` would end up on the unit file.
+        Install one file via ``install_file()`` and describe the outcome.
 
         Args:
             content: Rendered file content.
-            unit_file: Destination path.
+            path: Destination path.
 
         Returns:
             A result with ``changed`` and ``msg``.
         """
-        self.module.log(f"SystemdUnitFile::__install(unit_file: {unit_file})")
+        self.module.log(f"SystemdUnitFile::__install(path: {path})")
 
-        old_checksum = self.checksum.checksum_from_file(unit_file)
-        new_file = old_checksum is None
+        res = install_file(
+            self.module,
+            path,
+            content,
+            owner=self.owner,
+            group=self.group,
+            overwrite=self.overwrite,
+        )
 
-        if not new_file and not self.overwrite:
-            return dict(
-                changed=False,
-                msg="The unit-file already exists and 'overwrite' is disabled.",
-            )
-
-        changed = self.checksum.checksum(content) != old_checksum
-
-        if changed:
-            mode = 0o644 if new_file else stat.S_IMODE(os.stat(unit_file).st_mode)
-
-            # AtomicFileWriter would create missing parents without ownership
-            self._ensure_directory(os.path.dirname(unit_file))
-
-            with AtomicFileWriter(
-                destination=unit_file, mode="w", encoding="utf-8"
-            ) as fh:
-                fh.write(content)
-                os.fchmod(fh.fileno(), mode)
-
-        owner_changed = self.module.set_owner_if_different(unit_file, self.owner, False)
-        group_changed = self.module.set_group_if_different(unit_file, self.group, False)
-        changed = bool(changed or owner_changed or group_changed)
-
-        if new_file:
+        if res["skipped"]:
+            msg = "The unit-file already exists and 'overwrite' is disabled."
+        elif res["created"]:
             msg = "The unit-file was successfully created"
-        elif changed:
+        elif res["changed"]:
             msg = "The unit-file was successfully changed"
         else:
             msg = "The unit-file has not been changed"
 
-        return dict(changed=changed, msg=msg)
+        return dict(changed=res["changed"], msg=msg)
 
-    def __remove_unit(self, unit_file: str) -> Dict[str, Any]:
+    def __remove_unit(self, path: str) -> dict[str, Any]:
         """
         Remove a unit file or drop-in if it exists.
 
         Args:
-            unit_file: Path of the file to remove.
+            path: Path of the file to remove.
 
         Returns:
             A result with ``changed`` (``True`` if the file was removed),
             ``failed`` and ``msg``.
         """
-        self.module.log(f"SystemdUnitFile::__remove_unit(unit_file: {unit_file})")
+        self.module.log(f"SystemdUnitFile::__remove_unit(path: {path})")
 
-        if os.path.exists(unit_file):
-            os.remove(unit_file)
-
-            result = dict(
+        if remove_file(self.module, path):
+            return dict(
                 changed=True,
                 failed=False,
                 msg="The unit-file was successfully removed.",
             )
-        else:
-            result = dict(
-                changed=False,
-                failed=False,
-                msg="The unit-file has already been removed.",
-            )
 
-        return result
-
-    @property
-    def unit_file_path(self) -> str:
-        """Path of the main unit file: ``<base_path>/<name>.<unit_type>``."""
-        return os.path.join(self.base_path, f"{self.name}.{self.unit_type}")
+        return dict(
+            changed=False,
+            failed=False,
+            msg="The unit-file has already been removed.",
+        )
 
     def _summarize(
-        self, result_state: List[Dict[str, Dict[str, Any]]]
-    ) -> Dict[str, Any]:
+        self, result_state: list[dict[str, dict[str, Any]]]
+    ) -> dict[str, Any]:
         """
         Reduce per-file results to the documented module result.
 
@@ -568,7 +519,7 @@ class SystemdUnitFile:
         """
         _, has_changed, has_failed, _, changed, _ = results(self.module, result_state)
 
-        result: Dict[str, Any] = dict(changed=has_changed, failed=has_failed)
+        result: dict[str, Any] = dict(changed=has_changed, failed=has_failed)
 
         if changed:
             source = next(iter(changed.values()))
@@ -582,36 +533,7 @@ class SystemdUnitFile:
 
         return result
 
-    def _ensure_directory(self, directory: str) -> None:
-        """
-        Create a directory including missing parents with the target ownership.
-
-        Unlike ``os.makedirs()`` alone, every directory that is newly created
-        gets ``owner``, ``group`` and mode ``0755``. Existing directories are
-        not modified.
-
-        Args:
-            directory: The directory that must exist afterwards.
-        """
-        self.module.log(f"SystemdUnitFile::_ensure_directory(directory: {directory})")
-
-        to_create = []
-        current = directory
-
-        while current and not os.path.isdir(current):
-            to_create.append(current)
-            parent = os.path.dirname(current)
-            if parent == current:
-                break
-            current = parent
-
-        for new_dir in reversed(to_create):
-            os.makedirs(new_dir, exist_ok=True)
-            self.module.set_owner_if_different(new_dir, self.owner, False)
-            self.module.set_group_if_different(new_dir, self.group, False)
-            self.module.set_mode_if_different(new_dir, "0755", False)
-
-    def __template(self, data: Dict[str, Any]) -> Optional[str]:
+    def __template(self, data: dict[str, Any]) -> str | None:
         """
         Render a unit file or drop-in from ``UNIT_TPL``.
 
@@ -624,81 +546,17 @@ class SystemdUnitFile:
         Returns:
             The rendered file content, or ``None`` if ``data`` is not a dict.
         """
-        # self.module.log(msg=f"__template({data} ({type(data)}))")
+        if not isinstance(data, dict):
+            return None
 
-        if isinstance(data, dict):
-            from jinja2 import Template
+        from jinja2 import Template
 
-            # work on a copy: the caller's dict is module.params and must stay intact
-            data = {k: v for k, v in data.items() if k not in ("name", "state")}
+        # work on a copy: the caller's dict is module.params and must stay intact
+        data = {k: v for k, v in data.items() if k not in ("name", "state")}
 
-            # self.module.log(msg=f"{data} ({type(data)})")
+        tm = Template(UNIT_TPL, trim_blocks=True, lstrip_blocks=True)
 
-            tm = Template(UNIT_TPL, trim_blocks=True, lstrip_blocks=True)
-            d = tm.render(item=data)
-        else:
-            d = None
-
-        return d
-
-    def _resolve_scope(
-        self,
-        scope: str,
-        user: Optional[str],
-        path: Optional[str],
-        owner: Optional[str],
-        group: Optional[str],
-    ) -> Tuple[str, str, str]:
-        """
-        Resolve the base directory and ownership for the selected scope.
-
-        Explicit values always win. Defaults are:
-
-        - ``system``: ``/lib/systemd/system``, ``root:root``
-        - ``user``: ``~<user>/.config/systemd/user``, owned by the user and
-          its primary group (the numeric GID if the group has no name)
-
-        Args:
-            scope: ``system`` or ``user``.
-            user: Target user, required for ``scope=user``.
-            path: Explicit base directory.
-            owner: Explicit file owner.
-            group: Explicit file group.
-
-        Returns:
-            ``(base_path, owner, group)``
-
-        Raises:
-            SystemExit: Via ``module.fail_json()`` if ``scope=user`` and the
-                user does not exist.
-        """
-        self.module.log(
-            f"SystemdUnitFile::_resolve_scope(scope: {scope}, user: {user}, "
-            f"path: {path}, owner: {owner}, group: {group})"
-        )
-
-        if scope == "user":
-            try:
-                pw = pwd.getpwnam(user)
-            except KeyError:
-                self.module.fail_json(
-                    msg=f"scope=user requires an existing user, but '{user}' was not found."
-                )
-
-            try:
-                primary_group = grp.getgrgid(pw.pw_gid).gr_name
-            except KeyError:
-                primary_group = str(pw.pw_gid)
-
-            base_path = path or os.path.join(pw.pw_dir, ".config", "systemd", "user")
-            owner = owner or user
-            group = group or primary_group
-        else:
-            base_path = path or "/lib/systemd/system"
-            owner = owner or "root"
-            group = group or "root"
-
-        return base_path, owner, group
+        return tm.render(item=data)
 
 
 def main() -> None:

@@ -1,5 +1,4 @@
 #!/usr/bin/python3
-# -*- coding: utf-8 -*-
 
 # (c) 2020-2026, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -10,7 +9,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -29,7 +28,7 @@ class NetworkdValidator:
     # and then extract any profile basenames or full paths separately, so
     # localized variants still surface as raw errors even when no file can
     # be pinned down.
-    _ERROR_KEYWORDS: Tuple[str, ...] = (
+    _ERROR_KEYWORDS: tuple[str, ...] = (
         "Failed to parse",
         "Failed to load",
         "Could not load",
@@ -78,7 +77,7 @@ class NetworkdValidator:
 
     # -- public API ----------------------------------------------------------------------
 
-    def cursor(self) -> Optional[str]:
+    def cursor(self) -> str | None:
         """
         Capture the current journald cursor as a reference point.
 
@@ -105,7 +104,7 @@ class NetworkdValidator:
                 return line.removeprefix("-- cursor: ").strip()
         return None
 
-    def reload(self) -> Tuple[int, str, str]:
+    def reload(self) -> tuple[int, str, str]:
         """
         Invoke ``networkctl reload`` and capture full output.
 
@@ -117,7 +116,7 @@ class NetworkdValidator:
         )
         return rc, (out or ""), (err or "")
 
-    def can_validate(self) -> Tuple[bool, Optional[str]]:
+    def can_validate(self) -> tuple[bool, str | None]:
         """
         Pre-flight: determine whether ``networkctl reload`` can run at all.
 
@@ -130,7 +129,7 @@ class NetworkdValidator:
                   readable explanation.
         """
         # 1. D-Bus socket present?
-        dbus_sockets: Tuple[str, ...] = (
+        dbus_sockets: tuple[str, ...] = (
             "/run/dbus/system_bus_socket",
             "/var/run/dbus/system_bus_socket",
         )
@@ -184,9 +183,9 @@ class NetworkdValidator:
 
     def collect_journal(
         self,
-        cursor: Optional[str],
+        cursor: str | None,
         fallback_lines: int = 200,
-    ) -> List[str]:
+    ) -> list[str]:
         """
         Collect journal entries written after ``cursor``, with retry.
 
@@ -206,8 +205,8 @@ class NetworkdValidator:
 
     def parse_errors(
         self,
-        lines: List[str],
-    ) -> Tuple[List[Dict[str, Any]], List[str]]:
+        lines: list[str],
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         """
         Extract structured error records from journal lines.
 
@@ -217,7 +216,7 @@ class NetworkdValidator:
                   ``message``, ``file`` (basename or ``None``) and ``line``
                   (line number or ``None``).
         """
-        errors: List[Dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
         basenames: set = set()
 
         for raw in lines:
@@ -229,8 +228,8 @@ class NetworkdValidator:
 
             message = self._strip_journal_prefix(text)
 
-            file_name: Optional[str] = None
-            line_no: Optional[int] = None
+            file_name: str | None = None
+            line_no: int | None = None
 
             m_line = self._LINE_RX.search(text)
             if m_line:
@@ -255,9 +254,9 @@ class NetworkdValidator:
 
     def _fetch_journal(
         self,
-        cursor: Optional[str],
+        cursor: str | None,
         fallback_lines: int,
-    ) -> List[str]:
+    ) -> list[str]:
         """
         Single journal fetch (no retry).
 
@@ -265,7 +264,7 @@ class NetworkdValidator:
         :param fallback_lines: Used when ``cursor`` is None.
         :returns: Journal lines (without journalctl headers).
         """
-        cmd: List[str] = [
+        cmd: list[str] = [
             self._journalctl,
             "--unit",
             "systemd-networkd.service",
@@ -282,7 +281,7 @@ class NetworkdValidator:
         if rc != 0 or not out:
             return []
 
-        result: List[str] = []
+        result: list[str] = []
         for line in out.splitlines():
             stripped = line.strip()
             if not stripped:
@@ -315,7 +314,7 @@ class NetworkdValidator:
         # after a "]" or the third whitespace token.
         idx = line.find("]: ")
         if idx >= 0:
-            return line[idx + 3:].strip()
+            return line[idx + 3 :].strip()
 
         # Fallback: drop first three whitespace tokens (ts host ident:).
         parts = line.split(" ", 3)

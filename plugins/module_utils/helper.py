@@ -1,4 +1,4 @@
-from typing import Any, List, Optional
+from typing import Any
 
 from ansible_collections.bodsch.systemd.plugins.module_utils.static import (
     VALID_WEEKDAY_TOKENS,
@@ -46,8 +46,8 @@ def bool_to_systemd(value: Any) -> str:
 
 
 def normalize_list_or_scalar(
-    value: Any, default: Optional[str] = None
-) -> Optional[str]:
+    value: Any, default: str | None = None
+) -> str | None:
     """
     Normalize a scalar or iterable value into a comma-separated string.
 
@@ -72,7 +72,7 @@ def normalize_list_or_scalar(
 def timer_component(
     value: Any,
     default: str = "*",
-    pad_width: Optional[int] = None,
+    pad_width: int | None = None,
 ) -> str:
     """
     Convert a single calendar component (year, month, day, hour, minute, second)
@@ -102,7 +102,7 @@ def timer_component(
 
     if isinstance(value, (list, tuple, set)):
         # treat each element individually, keep inner strings untouched
-        parts: List[str] = []
+        parts: list[str] = []
         for v in value:
             if isinstance(v, str):
                 parts.append(v)

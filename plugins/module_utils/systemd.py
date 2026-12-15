@@ -17,8 +17,9 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any
 
 import dbus
 from dbus import Interface
@@ -193,8 +194,8 @@ class UnitStatus:
     description: str
     active_state: str  # active|inactive|failed|...
     sub_state: str  # running|dead|...
-    unit_file_state: Optional[str]  # enabled|disabled|masked|generated|transient|None
-    load_state: Optional[str]  # loaded|not-found|...
+    unit_file_state: str | None  # enabled|disabled|masked|generated|transient|None
+    load_state: str | None  # loaded|not-found|...
     is_enabled: bool  # True falls "effectively enabled"
     is_masked: bool  # True falls masked/masked-runtime
 
@@ -238,10 +239,10 @@ class SystemdClient:
         self._mgr_obj = self._bus.get_object(SERVICE, MANAGER_PATH)
         self._manager: Interface = Interface(self._mgr_obj, IFACE_MANAGER)
         self._signals_enabled = False
-        self._signal_handlers: List[Tuple[Callable, Dict[str, Any]]] = []
-        self._unit_props_cache: Dict[str, Interface] = {}
+        self._signal_handlers: list[tuple[Callable, dict[str, Any]]] = []
+        self._unit_props_cache: dict[str, Interface] = {}
 
-    def __enter__(self) -> "SystemdClient":
+    def __enter__(self) -> SystemdClient:
         """Allow use as a context manager that auto-closes the D-Bus connection."""
         return self
 
@@ -318,7 +319,7 @@ class SystemdClient:
         """
         return self.active_state(unit, default="inactive") == "active"
 
-    def active_state(self, unit: str, *, default: Optional[str] = None) -> str:
+    def active_state(self, unit: str, *, default: str | None = None) -> str:
         """
         Return the unit's ActiveState.
 
@@ -336,7 +337,7 @@ class SystemdClient:
                 return default
             raise
 
-    def sub_state(self, unit: str, *, default: Optional[str] = None) -> str:
+    def sub_state(self, unit: str, *, default: str | None = None) -> str:
         """
         Return the unit's SubState.
 
@@ -355,8 +356,8 @@ class SystemdClient:
             raise
 
     def get_unit_properties(
-        self, unit: str, keys: Optional[Iterable[str]] = None
-    ) -> Dict[str, Any]:
+        self, unit: str, keys: Iterable[str] | None = None
+    ) -> dict[str, Any]:
         """
         Fetch selected properties of a unit object.
 
@@ -387,8 +388,8 @@ class SystemdClient:
             raise _map_dbus_error(e, f"Get({unit})")
 
     def get_service_properties(
-        self, unit: str, keys: Optional[Iterable[str]] = None
-    ) -> Dict[str, Any]:
+        self, unit: str, keys: Iterable[str] | None = None
+    ) -> dict[str, Any]:
         """
         Fetch selected properties from the Service interface for a unit.
 
@@ -406,7 +407,7 @@ class SystemdClient:
         props = Interface(obj, IFACE_PROPS)
         default = ("ExecMainPID", "ExecMainStatus", "MainPID", "Type", "Restart")
         wanted = list(keys) if keys else list(default)
-        out: Dict[str, Any] = {}
+        out: dict[str, Any] = {}
         for k in wanted:
             try:
                 out[k] = _py(props.Get(IFACE_SERVICE, k))
@@ -476,7 +477,7 @@ class SystemdClient:
         except DBusException as e:
             raise _map_dbus_error(e, f"ReloadOrRestartUnit({unit})")
 
-    def reset_failed(self, unit: Optional[str] = None) -> None:
+    def reset_failed(self, unit: str | None = None) -> None:
         """
         Clear failed state for one unit or for all units.
 
@@ -498,7 +499,7 @@ class SystemdClient:
         self,
         job_path: str,
         *,
-        timeout_sec: Optional[float] = None,
+        timeout_sec: float | None = None,
         raise_on_fail: bool = True,
         poll_interval: float = 0.1,
     ) -> str:
@@ -588,7 +589,7 @@ class SystemdClient:
         self,
         job_path: str,
         *,
-        timeout_sec: Optional[float] = None,
+        timeout_sec: float | None = None,
         raise_on_fail: bool = True,
     ) -> str:
         """
@@ -623,7 +624,7 @@ class SystemdClient:
                     job_path, timeout_sec=timeout_sec, raise_on_fail=raise_on_fail
                 )
 
-        result_holder: Dict[str, Optional[str]] = {"result": None}
+        result_holder: dict[str, str | None] = {"result": None}
         loop = GLib.MainLoop()
 
         def _on_job_removed(job_id, job_path_signal, unit, result) -> None:
@@ -682,7 +683,7 @@ class SystemdClient:
         unit: str,
         mode: str = "replace",
         *,
-        timeout_sec: Optional[float] = None,
+        timeout_sec: float | None = None,
         raise_on_fail: bool = True,
     ) -> str:
         """
@@ -701,7 +702,7 @@ class SystemdClient:
         unit: str,
         mode: str = "replace",
         *,
-        timeout_sec: Optional[float] = None,
+        timeout_sec: float | None = None,
         raise_on_fail: bool = True,
     ) -> str:
         """
@@ -717,7 +718,7 @@ class SystemdClient:
         unit: str,
         mode: str = "replace",
         *,
-        timeout_sec: Optional[float] = None,
+        timeout_sec: float | None = None,
         raise_on_fail: bool = True,
     ) -> str:
         """
@@ -733,7 +734,7 @@ class SystemdClient:
         unit: str,
         mode: str = "replace",
         *,
-        timeout_sec: Optional[float] = None,
+        timeout_sec: float | None = None,
         raise_on_fail: bool = True,
     ) -> str:
         """
@@ -749,7 +750,7 @@ class SystemdClient:
         unit: str,
         mode: str = "replace",
         *,
-        timeout_sec: Optional[float] = None,
+        timeout_sec: float | None = None,
         raise_on_fail: bool = True,
     ) -> str:
         """
@@ -764,7 +765,7 @@ class SystemdClient:
 
     def enable(
         self, names: Iterable[str], *, runtime: bool = False, force: bool = True
-    ) -> Tuple[bool, List[InstallChange]]:
+    ) -> tuple[bool, list[InstallChange]]:
         """
         Enable unit files via Manager.EnableUnitFiles().
 
@@ -788,7 +789,7 @@ class SystemdClient:
 
     def disable(
         self, names: Iterable[str], *, runtime: bool = False
-    ) -> List[InstallChange]:
+    ) -> list[InstallChange]:
         """
         Disable unit files via Manager.DisableUnitFiles().
         """
@@ -800,7 +801,7 @@ class SystemdClient:
 
     def mask(
         self, names: Iterable[str], *, runtime: bool = False, force: bool = True
-    ) -> List[InstallChange]:
+    ) -> list[InstallChange]:
         """
         Mask unit files via Manager.MaskUnitFiles().
         """
@@ -812,7 +813,7 @@ class SystemdClient:
 
     def unmask(
         self, names: Iterable[str], *, runtime: bool = False
-    ) -> List[InstallChange]:
+    ) -> list[InstallChange]:
         """
         Unmask unit files via Manager.UnmaskUnitFiles().
         """
@@ -833,7 +834,7 @@ class SystemdClient:
         except DBusException as e:
             raise _map_dbus_error(e, f"GetUnitFileState({file})")
 
-    def list_units(self) -> List[Unit]:
+    def list_units(self) -> list[Unit]:
         """
         List all currently loaded units.
 
@@ -845,7 +846,7 @@ class SystemdClient:
         except DBusException as e:
             raise _map_dbus_error(e, "ListUnits")
 
-        out: List[Unit] = []
+        out: list[Unit] = []
         for r in rows:
             out.append(
                 Unit(
@@ -863,7 +864,7 @@ class SystemdClient:
             )
         return out
 
-    def list_unit_files(self) -> List[UnitFile]:
+    def list_unit_files(self) -> list[UnitFile]:
         """
         List all unit files known to systemd.
 
@@ -913,7 +914,7 @@ class SystemdClient:
     def on_unit_properties_changed(
         self,
         unit: str,
-        callback: Callable[[Dict[str, Any]], None],
+        callback: Callable[[dict[str, Any]], None],
         *,
         only: Iterable[str] = ("ActiveState", "SubState"),
     ) -> Callable[[], None]:
@@ -935,7 +936,7 @@ class SystemdClient:
         wanted = set(only or ())
 
         def _handler(
-            interface: str, changed: Dict[str, Any], invalidated: List[str]
+            interface: str, changed: dict[str, Any], invalidated: list[str]
         ) -> None:
             if interface != IFACE_UNIT:
                 return
@@ -968,7 +969,7 @@ class SystemdClient:
         types: Iterable[str] = ("service", "socket", "timer"),
         flags: int = re.IGNORECASE,
         include_inactive_files: bool = True,
-    ) -> List[UnitStatus]:
+    ) -> list[UnitStatus]:
         """
         Find units whose names match any of the given regular expressions.
 
@@ -997,7 +998,7 @@ class SystemdClient:
 
         # UnitFiles (Installzustand), optional
         file_rows = self.list_unit_files() if include_inactive_files else []
-        file_state_by_name: Dict[str, str] = {}
+        file_state_by_name: dict[str, str] = {}
         candidates_from_files: set[str] = set()
         for f in file_rows:
             name = _basename_or_name(f.path)
@@ -1008,7 +1009,7 @@ class SystemdClient:
         # Union of live units and matching unit files.
         names = sorted(set(live.keys()) | candidates_from_files)
 
-        out: List[UnitStatus] = []
+        out: list[UnitStatus] = []
         for name in names:
             file_state = (file_state_by_name.get(name) or "").lower() or None
             is_masked = file_state in MASKED_STATES
@@ -1095,7 +1096,7 @@ class SystemdClient:
             raise _map_dbus_error(e, f"Get({unit},{prop})")
 
     def _wait_job_dispatch(
-        self, job_path: str, *, timeout_sec: Optional[float], raise_on_fail: bool
+        self, job_path: str, *, timeout_sec: float | None, raise_on_fail: bool
     ) -> str:
         """
         Dispatch job waiting to either the GLib or the polling implementation.

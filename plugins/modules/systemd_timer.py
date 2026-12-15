@@ -1,5 +1,4 @@
 #!/usr/bin/python3
-# -*- coding: utf-8 -*-
 
 # (c) 2025, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -7,15 +6,18 @@
 
 from __future__ import annotations
 
-import grp
 import os
-import pwd
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.bodsch.systemd.plugins.module_utils.helper import (
     normalize_weekday_token,
     timer_component,
+)
+from ansible_collections.bodsch.systemd.plugins.module_utils.unit_files import (
+    install_file,
+    remove_file,
+    resolve_scope,
 )
 from ansible_collections.bodsch.systemd.plugins.module_utils.validator import (
     SystemdValidator,
@@ -283,35 +285,63 @@ changed:
   description: Whether anything changed.
   returned: always
   type: bool
+diff:
+  description: Previous and new content of the .timer file.
+  returned: when the content changed and diff mode is enabled (C(--diff))
+  type: dict
+  sample:
+    before: ""
+    after: "[Unit]\nDescription = Run Certbot daily\n..."
 """
 
 # ---------------------------------------------------------------------------------------
 
 
 class SystemdTimer:
-    """ """
+    """
+    Manage a systemd ``.timer`` unit for system or user scope.
+
+    The timer is rendered from the ``unit``/``timer``/``install`` options and
+    the structured ``schedule``/``schedules`` into ``<base_path>/<name>.timer``.
+    Writing, ownership and removal are delegated to
+    ``module_utils.unit_files`` (shared with ``unit_file``). daemon-reload and
+    enable/disable go through D-Bus for ``scope=system`` and through
+    ``systemctl --user --machine=<user>@.host`` for ``scope=user``.
+
+    Attributes:
+        module: The active AnsibleModule instance.
+    """
 
     module = None
 
-    def __init__(self, module):
-        """ """
-        self.module = module
+    def __init__(self, module: AnsibleModule) -> None:
+        """
+        Read the module parameters and resolve path and ownership.
+
+        Args:
+            module: The active AnsibleModule instance.
+
+        Raises:
+            SystemExit: Via ``module.fail_json()`` if ``scope=user`` refers to
+                an unknown user.
+        """
+        self.module: AnsibleModule = module
 
         self.name: str = module.params.get("name")
         self.state: str = module.params.get("state")
-        self.enabled: Optional[bool] = module.params.get("enabled")
+        self.enabled: bool | None = module.params.get("enabled")
         self.daemon_reload: bool = module.params.get("daemon_reload")
         self.description: str = module.params.get("description")
         self.scope: str = module.params.get("scope")
-        self.user: Optional[str] = module.params.get("user")
+        self.user: str | None = module.params.get("user")
 
-        self.unit_options: Dict[str, Any] = module.params.get("unit")
-        self.timer_options: Dict[str, Any] = module.params.get("timer")
+        self.unit_options: dict[str, Any] = module.params.get("unit")
+        self.timer_options: dict[str, Any] = module.params.get("timer")
         self.timer_validation: bool = module.params.get("timer_validation")
-        self.install_options: Dict[str, Any] = module.params.get("install")
+        self.install_options: dict[str, Any] = module.params.get("install")
 
-        self.schedule: Optional[Dict[str, Any]] = module.params.get("schedule")
-        self.schedules_param: Optional[List[Dict[str, Any]]] = module.params.get(
+        self.schedule: dict[str, Any] | None = module.params.get("schedule")
+        self.schedules_param: list[dict[str, Any]] | None = module.params.get(
             "schedules"
         )
 
@@ -322,7 +352,8 @@ class SystemdTimer:
 
         # Resolve base path, owner and group depending on the scope.
         # Explicitly provided values always win over the scope-based defaults.
-        self.base_path, self.owner, self.group = self.resolve_scope(
+        self.base_path, self.owner, self.group = resolve_scope(
+            module,
             scope=self.scope,
             user=self.user,
             path=module.params.get("path"),
@@ -330,83 +361,7 @@ class SystemdTimer:
             group=module.params.get("group"),
         )
 
-    def resolve_scope(
-        self,
-        scope: str,
-        user: Optional[str],
-        path: Optional[str],
-        owner: Optional[str],
-        group: Optional[str],
-    ) -> Tuple[str, str, str]:
-        """
-        Resolve the effective base directory, owner and group for the unit file.
-
-        For ``scope == "user"`` the target user is looked up in the password
-        database to derive the home directory and the primary group. The unit is
-        placed below ``~<user>/.config/systemd/user`` unless an explicit I(path)
-        is given. Explicitly provided owner/group/path values always take
-        precedence over the scope-based defaults.
-
-        Returns:
-            A tuple of (base_path, owner, group).
-        """
-        self.module.log(
-            f"SystemdTimer::resolve_scope(scope={scope}, user={user}, "
-            f"path={path}, owner={owner}, group={group})"
-        )
-
-        if scope == "user":
-            try:
-                pw = pwd.getpwnam(user)
-            except KeyError:
-                self.module.fail_json(
-                    msg=f"scope=user requires an existing user, but '{user}' was not found."
-                )
-
-            try:
-                primary_group = grp.getgrgid(pw.pw_gid).gr_name
-            except KeyError:
-                # Fall back to the gid as string if the group is not resolvable.
-                primary_group = str(pw.pw_gid)
-
-            base_path = path or os.path.join(pw.pw_dir, ".config", "systemd", "user")
-            owner = owner or user
-            group = group or primary_group
-        else:
-            base_path = path or "/lib/systemd/system"
-            owner = owner or "root"
-            group = group or "root"
-
-        return base_path, owner, group
-
-    def ensure_directory(self, directory: str, owner: str, group: str) -> None:
-        """
-        Create ``directory`` (including missing parents) and apply owner/group to
-        every directory that had to be created.
-
-        Existing directories are left untouched. This keeps the system scope
-        behaviour unchanged (the target directory already exists) while making
-        sure that directories created below a user's home (e.g. ``.config`` or
-        ``.config/systemd``) are owned by the user instead of root.
-        """
-        to_create: List[str] = []
-        current = directory
-
-        while current and not os.path.isdir(current):
-            to_create.append(current)
-            parent = os.path.dirname(current)
-            if parent == current:
-                break
-            current = parent
-
-        # Create from the top-most missing parent downwards.
-        for new_dir in reversed(to_create):
-            os.makedirs(new_dir, exist_ok=True)
-            self.module.set_owner_if_different(new_dir, owner, False)
-            self.module.set_group_if_different(new_dir, group, False)
-            self.module.set_mode_if_different(new_dir, "0755", False)
-
-    def _systemctl(self, args: List[str]) -> Tuple[int, str, str]:
+    def _systemctl(self, args: list[str]) -> tuple[int, str, str]:
         """
         Run ``systemctl`` via the CLI for I(scope=user).
 
@@ -434,7 +389,7 @@ class SystemdTimer:
 
         return self.module.run_command(cmd, check_rc=False)
 
-    def _load_systemd(self):
+    def _load_systemd(self) -> tuple[Any, Any, Any]:
         """
         Import the D-Bus helper classes lazily.
 
@@ -460,9 +415,19 @@ class SystemdTimer:
 
         return SystemdClient, SystemdError, UnitNotFoundError
 
-    def _system_client(self, systemd_client_cls):
+    def _system_client(self, systemd_client_cls: Any) -> Any:
         """
         Lazily create and cache a D-Bus client bound to the system manager.
+
+        Args:
+            systemd_client_cls: The ``SystemdClient`` class from
+                :meth:`_load_systemd`.
+
+        Returns:
+            The cached client instance.
+
+        Raises:
+            SystemExit: Via ``module.fail_json()`` if the connection fails.
         """
         if self._sd_client is None:
             try:
@@ -515,6 +480,12 @@ class SystemdTimer:
         (``GetUnitFileState``); for I(scope=user) via ``systemctl is-enabled``,
         whose non-zero exit for several normal states (e.g. C(disabled)) is
         ignored - only the textual state is evaluated.
+
+        Args:
+            unit: Full unit name, e.g. ``certbot.timer``.
+
+        Returns:
+            The install state as reported by systemd.
         """
         if self.scope == "user":
             _rc, out, _err = self._systemctl(["is-enabled", unit])
@@ -531,9 +502,13 @@ class SystemdTimer:
                 msg=f"querying enable state of {unit} failed (scope=system): {e}"
             )
 
-    def _set_unit_enabled(self, unit: str, enable: bool) -> Optional[str]:
+    def _set_unit_enabled(self, unit: str, enable: bool) -> str | None:
         """
         Enable or disable ``unit`` using the transport for the configured scope.
+
+        Args:
+            unit: Full unit name.
+            enable: ``True`` to enable, ``False`` to disable.
 
         Returns:
             None on success, otherwise an error message string.
@@ -558,6 +533,13 @@ class SystemdTimer:
     def apply_enabled(self, unit: str, want_enabled: bool) -> bool:
         """
         Ensure ``unit`` is enabled or disabled according to I(want_enabled).
+
+        Units without install information (C(static), C(indirect),
+        C(generated)) are treated as already enabled.
+
+        Args:
+            unit: Full unit name.
+            want_enabled: Desired enable state.
 
         Returns:
             True if a change was made (or would be made in check mode),
@@ -592,23 +574,41 @@ class SystemdTimer:
             )
         return True
 
-    def run(self):
+    def run(self) -> dict[str, Any]:
         """
-        Public entry point. Wraps :meth:`_run` to guarantee the D-Bus client is
-        closed regardless of how the run terminates.
+        Public entry point.
+
+        Wraps :meth:`_run` to guarantee the D-Bus client is closed regardless
+        of how the run terminates.
+
+        Returns:
+            The module result, see ``RETURN``.
         """
         try:
             return self._run()
         finally:
             self._close_client()
 
-    def _run(self):
-        """ """
+    def _run(self) -> dict[str, Any]:
+        """
+        Render, write or remove the timer and apply daemon-reload/enable.
+
+        ``state=absent``: optionally disable (only with ``enabled=false``),
+        remove the file, daemon-reload if it was removed.
+
+        ``state=present``: validate the options, build ``OnCalendar`` from
+        ``schedule``/``schedules`` (unless ``timer.OnCalendar`` is set), write
+        the file, daemon-reload if the content changed, then apply
+        ``enabled``.
+
+        Returns:
+            The module result, see ``RETURN``.
+        """
         self.module.log("SystemdTimer::run()")
 
         timer_path = os.path.join(self.base_path, f"{self.name}.timer")
 
-        result: Dict[str, Any] = {
+        result: dict[str, Any] = {
             "changed": False,
             "timer_path": timer_path,
             "on_calendar": [],
@@ -616,7 +616,7 @@ class SystemdTimer:
 
         unit_name = f"{self.name}.timer"
 
-        # Absent: optional disable, Datei löschen, daemon-reload
+        # absent: optional disable, remove file, daemon-reload
         if self.state == "absent":
             # Only talk to the service manager when the caller opted into enable
             # management via enabled=false: then the unit is disabled before the
@@ -637,7 +637,7 @@ class SystemdTimer:
                             f"Could not disable {unit_name} (scope={self.scope}): {err}"
                         )
 
-            changed = self.remove_file(timer_path)
+            changed = remove_file(self.module, timer_path)
             result["changed"] = changed
 
             if self.daemon_reload and changed and not self.module.check_mode:
@@ -645,7 +645,7 @@ class SystemdTimer:
 
             return result
 
-        # state == present: Datei erzeugen/aktualisieren
+        # present: render and write the file
         validator = SystemdValidator(
             module=self.module,
             validate_timespans=self.timer_validation,
@@ -661,7 +661,7 @@ class SystemdTimer:
             unit_options["Description"] = self.description
 
         # schedule / schedules -> OnCalendar
-        on_calendar_values: List[str] = []
+        on_calendar_values: list[str] = []
 
         if self.schedule:
             spec = self.build_calendar_spec(self.schedule)
@@ -675,7 +675,7 @@ class SystemdTimer:
                 if spec:
                     on_calendar_values.append(spec)
 
-        # Nur setzen, wenn nicht explizit über timer.OnCalendar überschrieben
+        # only if not explicitly overridden via timer.OnCalendar
         if on_calendar_values and "OnCalendar" not in timer_options:
             if len(on_calendar_values) == 1:
                 timer_options["OnCalendar"] = on_calendar_values[0]
@@ -684,8 +684,8 @@ class SystemdTimer:
 
         result["on_calendar"] = on_calendar_values
 
-        # Sections rendern
-        sections: List[str] = []
+        # render sections
+        sections: list[str] = []
 
         sections.append(self.render_section("Unit", unit_options or {}))
         sections.append(self.render_section("Timer", timer_options or {}))
@@ -693,21 +693,24 @@ class SystemdTimer:
         if install_options:
             sections.append(self.render_section("Install", install_options))
 
-        self.module.log(f"  - sections: {sections}")
-
         content = "\n\n".join(sections) + "\n"
 
-        # validator.validate_timer_options(content)
-
-        # Datei schreiben, falls nötig
-        changed, diff = self.write_file(
-            timer_path, content, self.owner, self.group, self.mode
+        res = install_file(
+            self.module,
+            timer_path,
+            content,
+            owner=self.owner,
+            group=self.group,
+            mode=self.mode,
         )
-        result["changed"] = changed
-        result["diff"] = diff
+        result["changed"] = res["changed"]
 
-        # daemon-reload only when the unit file actually changed
-        if self.daemon_reload and changed and not self.module.check_mode:
+        if res["content_changed"] and self.module._diff:
+            result["diff"] = dict(before=res["before"], after=content)
+
+        # daemon-reload only when the unit content actually changed;
+        # owner/group/mode changes are irrelevant to the service manager
+        if self.daemon_reload and res["content_changed"] and not self.module.check_mode:
             self.systemd_daemon_reload()
 
         # enable / disable the timer if requested (enabled=None -> leave as is)
@@ -718,13 +721,20 @@ class SystemdTimer:
 
         return result
 
-    def build_calendar_spec(self, schedule: Dict[str, Any]) -> Optional[str]:
+    def build_calendar_spec(self, schedule: dict[str, Any]) -> str | None:
         """
-        Wandelt einen schedule-Dict in einen systemd Calendar String um.
-        Unterstützt:
-          - raw: komplett vorgegebenes Pattern
-          - special: shortcuts (daily, weekly, ...)
-          - year, month, day, weekday, hour, minute, second
+        Convert a ``schedule`` dict into a systemd calendar expression.
+
+        Precedence: ``raw`` (written as-is), then ``special`` (``daily``,
+        ``weekly``, ...), otherwise the expression is assembled from
+        ``weekday``, ``year``, ``month``, ``day``, ``hour``, ``minute`` and
+        ``second`` (unset components become ``*``, ``second`` becomes ``00``).
+
+        Args:
+            schedule: One entry of ``schedule``/``schedules``.
+
+        Returns:
+            The calendar expression, or ``None`` for an empty schedule.
         """
         self.module.log(f"SystemdTimer::build_calendar_spec(schedule={schedule})")
 
@@ -739,7 +749,7 @@ class SystemdTimer:
         if special:
             return str(special)
 
-        # weekday separat, weil optionaler führender Block
+        # weekday is handled separately: it is an optional leading block
         weekday = schedule.get("weekday")
         weekday_str = ""
 
@@ -766,10 +776,19 @@ class SystemdTimer:
 
         return f"{date_part} {time_part}"
 
-    def render_section(self, name, options):
+    def render_section(self, name: str, options: dict[str, Any]) -> str:
         """
-        Rendert einen Abschnitt im systemd-Unit-Format.
-        options: dict[str, str|list[str]]
+        Render one ``[Section]`` in systemd unit format.
+
+        ``None`` values are skipped; list/tuple/set values produce one line
+        per element (e.g. multiple ``OnCalendar=`` entries).
+
+        Args:
+            name: Section name without brackets.
+            options: Key/value mapping of the section.
+
+        Returns:
+            The rendered section without trailing newline.
         """
         self.module.log(f"SystemdTimer::render_section(name={name}, options={options})")
 
@@ -777,8 +796,7 @@ class SystemdTimer:
         for key, value in options.items():
             if value is None:
                 continue
-            # sd_key = snake_to_systemd(key)
-            # Mehrere Werte -> mehrere Zeilen
+            # multiple values -> multiple lines
             if isinstance(value, (list, tuple, set)):
                 for v in value:
                     lines.append(f"{key} = {v}")
@@ -787,80 +805,9 @@ class SystemdTimer:
 
         return "\n".join(lines)
 
-    def write_file(
-        self, path: str, content: str, owner: str, group: str, mode: str
-    ) -> Tuple[bool, Dict]:
-        """
-        Schreibt eine Datei nur dann, wenn sich der Inhalt geändert hat.
 
-        Setzt bei aktiviertem diff-Modus before/after in module.result["diff"].
-        Außerdem werden Besitzer, Gruppe und Modus über Ansible-Helfer gesetzt.
-        """
-        self.module.log(
-            f"SystemdTimer::write_file(path={path}, content, owner={owner}, group={group}, mode={mode}"
-        )
-
-        changed = False
-        before = ""
-        result = {}
-
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    before = f.read()
-            except OSError:
-                # ignore read problems, treat as changed
-                before = ""
-
-        self.module.log(f"  - before: {before}")
-        self.module.log(f"  - content: {content}")
-        self.module.log(f"  - check_mode: {self.module.check_mode}")
-
-        if before != content:
-            changed = True
-
-            if not self.module.check_mode:
-                self.ensure_directory(os.path.dirname(path), owner, group)
-
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(content)
-
-                # Dateirechte setzen
-                self.module.set_owner_if_different(path, owner, False)
-                self.module.set_group_if_different(path, group, False)
-                self.module.set_mode_if_different(path, mode, False)
-
-            # if self.module._diff:
-
-            result["diff"] = {}
-            result["diff"]["before"] = before
-            result["diff"]["after"] = content
-
-        return (changed, result)
-
-    def remove_file(self, path: str) -> bool:
-        """
-        Entfernt die angegebene Datei, falls sie existiert.
-
-        Gibt True zurück, wenn die Datei entfernt wurde, sonst False.
-        Bei Fehlern beim Entfernen schlägt das Modul mit fail_json fehl.
-        """
-        self.module.log(f"SystemdTimer::remove_file(path={path}")
-
-        if os.path.exists(path):
-            if not self.module.check_mode:
-                try:
-                    os.remove(path)
-                except OSError as e:
-                    self.module.fail_json(msg=f"Failed to remove {path}: {e}")
-            return True
-        return False
-
-    # ---- FRIEDHOF ---
-
-
-def main():
-
+def main() -> None:
+    """Module entry point: build the argument spec and run SystemdTimer."""
     argument_spec = dict(
         name=dict(type="str", required=True),
         description=dict(type="str", required=False),
