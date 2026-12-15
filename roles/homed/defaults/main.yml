@@ -1,5 +1,10 @@
 ---
 
+systemd_homed_system_service:
+  state: started
+  enabled: true
+  service: systemd-homed
+
 systemd_homed: {}
   # default_storage: ""
   # default_filesystem_type: ""     # btrfs

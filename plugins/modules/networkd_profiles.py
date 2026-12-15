@@ -110,6 +110,9 @@ options:
         any profile that appears in the resulting error output (content and
         file mode of the previous version are restored, new files are
         removed). A second reload is performed with the cleaned-up set.
+      - If the reload fails but the error cannot be attributed to a file,
+        every profile written, removed or purged in this run is rolled back.
+      - The task fails if the second reload still reports errors.
       - Has no effect in check mode.
     type: bool
     default: false

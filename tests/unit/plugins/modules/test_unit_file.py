@@ -304,3 +304,23 @@ def test_overwrite_defaults_to_true():
             uf.main()
 
     assert captured["overwrite"]["default"] is True
+
+
+def test_state_absent_keeps_drop_ins_that_are_not_marked_absent(user_env):
+    # "With C(absent), only drop-ins marked with C(state=absent) are removed" -
+    # removing an unmarked drop-in would silently drop configuration
+    base_path, params = user_env
+    _run(params(drop_ins=[_drop_in("keep", "A=1"), _drop_in("gone", "B=1")], unit_file=_UNIT))
+
+    result = _run(
+        params(
+            drop_ins=[_drop_in("keep", "A=1"), _drop_in("gone", "B=1", state="absent")],
+            unit_file=_UNIT,
+            state="absent",
+        )
+    )
+
+    drop_in_dir = os.path.join(base_path, "backup.service.d")
+    assert result["changed"]
+    assert os.listdir(drop_in_dir) == ["keep.conf"]
+    assert not os.path.exists(os.path.join(base_path, "backup.service"))

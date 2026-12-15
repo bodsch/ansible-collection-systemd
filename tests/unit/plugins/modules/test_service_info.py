@@ -8,6 +8,7 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import fnmatch
+import re
 from unittest import mock
 
 import pytest
@@ -47,7 +48,16 @@ class FakeModule:
 
 
 class FakeClient:
-    """Configurable SystemdClient stand-in; records match_units() calls."""
+    """
+    Configurable SystemdClient stand-in; records match_units() calls.
+
+    ``matches`` are the units systemd knows about. match_units() filters them
+    exactly like SystemdClient.match_units() - patterns compiled with the given
+    flags, applied with re.search, restricted to the given unit types. Do not
+    simplify this to "return everything": the module's case handling and
+    anchoring are decided by the patterns/flags it passes, and a fake that
+    ignores them lets those promises go untested.
+    """
 
     def __init__(self, file_states=None, props=None, matches=None):
         self.file_states = file_states or {}
@@ -80,7 +90,12 @@ class FakeClient:
 
     def match_units(self, patterns, *, types, flags, include_inactive_files):
         self.match_calls.append(dict(patterns=list(patterns), types=set(types)))
-        return self.matches
+        regexes = [re.compile(p, flags) for p in patterns]
+        return [
+            u
+            for u in self.matches
+            if u.kind in set(types) and any(r.search(u.name) for r in regexes)
+        ]
 
 
 def run(client, **params):
@@ -343,3 +358,17 @@ def test_exact_name_miss_falls_back_to_case_insensitive_match():
     # fnmatch.translate() output differs between Python versions (\Z vs \z)
     expected = r"\A" + fnmatch.translate("no-such-unit.service")
     assert client.match_calls == [{"patterns": [expected], "types": {"service"}}]
+
+
+def test_glob_matching_is_case_insensitive():
+    # "Names and globs are matched case-insensitively"
+    result, _module = run(FakeClient(matches=[_ssh_unit()]), name=["SSH*"])
+
+    assert result["found"] and result["service"]["name"] == "ssh.service"
+
+
+def test_regex_matching_is_case_sensitive():
+    # use_regex passes the pattern through unchanged - no implicit IGNORECASE
+    result, _module = run(FakeClient(matches=[_ssh_unit()]), name=[r"^SSH\.service$"], use_regex=True)
+
+    assert not result["found"]

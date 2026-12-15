@@ -12,4 +12,16 @@
     owner: root
     group: root
 
+- name: restart systemd homed if needed
+  ansible.builtin.meta: flush_handlers
+
+- name: ensure systemd homed is enabled on boot
+  when:
+    - not running_in_check_mode
+  become: true
+  ansible.builtin.service:
+    name: "{{ systemd_homed_system_service.service | default('systemd-homed') }}"
+    state: "{{ systemd_homed_system_service.state | default('started') }}"
+    enabled: "{{ systemd_homed_system_service.enabled | default(true) | bool }}"
+
 ...

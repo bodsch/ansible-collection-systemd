@@ -386,3 +386,147 @@ def test_parse_errors_extracts_file_and_line():
             line=7,
         )
     ]
+
+
+# --- validation promises -------------------------------------------------------
+
+
+class ScriptedValidator:
+    """
+    Validator whose reload outcomes are scripted per call.
+
+    ``outcomes`` is a list of (rc, journal_lines, failing_basenames, unit_failed)
+    tuples, one per reload. Unlike FakeValidator it never succeeds by default:
+    a missing outcome fails the test instead of reporting a clean reload.
+    """
+
+    outcomes = []
+    can_run = (True, None)
+    created = 0
+
+    def __init__(self, module, timeout):
+        ScriptedValidator.created += 1
+        self.reloads = 0
+        self._current = None
+
+    def can_validate(self):
+        return self.can_run
+
+    def cursor(self):
+        return "s=cursor"
+
+    def reload(self):
+        assert self.reloads < len(self.outcomes), "unexpected extra networkctl reload"
+        self._current = self.outcomes[self.reloads]
+        self.reloads += 1
+        return self._current[0], "", ""
+
+    def collect_journal(self, cursor):
+        return list(self._current[1])
+
+    def parse_errors(self, lines):
+        errors = [dict(message=line, file=None, line=None) for line in lines]
+        return errors, list(self._current[2])
+
+    def is_failed(self):
+        return self._current[3]
+
+
+@pytest.fixture
+def scripted(monkeypatch):
+    ScriptedValidator.outcomes = []
+    ScriptedValidator.can_run = (True, None)
+    ScriptedValidator.created = 0
+    monkeypatch.setattr(nps, "NetworkdValidator", ScriptedValidator)
+    monkeypatch.setattr(nps.time, "sleep", lambda s: None)
+    return ScriptedValidator
+
+
+def test_failure_after_rollback_fails_the_task(tmp_path, scripted):
+    # networkd still broken after the rollback: the task must fail - reporting
+    # success here would leave a host without working network config "green"
+    scripted.outcomes = [
+        (1, ["Failed to parse eth0.network"], ["eth0.network"], False),
+        (1, ["Failed to parse other.network"], [], True),
+    ]
+
+    with pytest.raises(SystemExit):
+        run_profiles(tmp_path, BATCH, validate=True)
+
+
+def test_failure_after_rollback_reports_what_was_rolled_back(tmp_path, scripted):
+    scripted.outcomes = [
+        (1, ["Failed to parse eth0.network"], ["eth0.network"], False),
+        (1, ["still broken"], [], True),
+    ]
+    module = FakeModule(
+        dict(
+            profiles=BATCH,
+            directory=str(tmp_path / "network"),
+            mode="0644",
+            purge=False,
+            validate=True,
+            validate_strict=False,
+            validate_timeout=30,
+        )
+    )
+
+    with pytest.raises(SystemExit):
+        nps.NetworkdProfiles(module).run()
+
+    validation = module.fail_args["validation"]
+    assert validation["ok"] is False
+    assert validation["rolled_back"] == [str(tmp_path / "network" / "eth0.network")]
+
+
+def test_unattributable_failure_rolls_back_every_touched_profile(tmp_path, scripted):
+    # reload failed but no file is named: everything written in this run is
+    # rolled back (the safe choice - the cause cannot be narrowed down)
+    scripted.outcomes = [(1, ["networkd: something went wrong"], [], False), (0, [], [], False)]
+
+    result, _module = run_profiles(tmp_path, BATCH, validate=True)
+
+    assert sorted(result["validation"]["rolled_back"]) == [
+        str(tmp_path / "network" / "br0.netdev"),
+        str(tmp_path / "network" / "eth0.network"),
+    ]
+    assert not (tmp_path / "network" / "br0.netdev").exists()
+
+
+def test_validate_has_no_effect_in_check_mode(tmp_path, scripted):
+    result, _module = run_profiles(tmp_path, BATCH, check_mode=True, validate=True)
+
+    assert scripted.created == 0
+    assert "validation" not in result
+
+
+def test_validation_is_skipped_with_a_warning_when_impossible(tmp_path, scripted):
+    scripted.can_run = (False, "systemd-networkd.service is 'inactive'")
+
+    result, module = run_profiles(tmp_path, BATCH, validate=True)
+
+    assert result["validation"]["skipped"] is True
+    assert "inactive" in result["validation"]["skip_reason"]
+    assert module.warnings and "validate_strict" in module.warnings[0]
+    assert (tmp_path / "network" / "eth0.network").exists()
+
+
+def test_validate_strict_fails_when_validation_is_impossible(tmp_path, scripted):
+    scripted.can_run = (False, "D-Bus system bus socket is not present")
+
+    with pytest.raises(SystemExit) as exc:
+        run_profiles(tmp_path, BATCH, validate=True, validate_strict=True)
+
+    assert "D-Bus" in str(exc.value)
+
+
+def test_purge_in_check_mode_reports_but_keeps_files(tmp_path):
+    directory = tmp_path / "network"
+    directory.mkdir()
+    (directory / "old.network").write_text("[Match]\n")
+
+    result, _module = run_profiles(tmp_path, BATCH, purge=True, check_mode=True)
+
+    assert result["purged"] == [str(directory / "old.network")]
+    assert result["changed"]
+    assert (directory / "old.network").read_text() == "[Match]\n"
