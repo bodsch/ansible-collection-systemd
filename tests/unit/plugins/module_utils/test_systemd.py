@@ -25,6 +25,15 @@ def _dbus_error(name, msg="error"):
     return DBusException(msg, name=name)
 
 
+def _raising(exc):
+    """Return a fake D-Bus method that raises ``exc`` whatever it is called with."""
+
+    def _method(*args):
+        raise exc
+
+    return _method
+
+
 class FakeObject:
     """Proxy stand-in: methods are looked up as (interface, member) or member."""
 
@@ -129,18 +138,20 @@ def test_interactive_authorization_maps_to_access_denied():
 def test_map_dbus_error(name, expected):
     err = sd._map_dbus_error(_dbus_error(name, "boom"), "Ctx")
 
-    assert type(err) is expected
+    assert type(err) is expected  # pylint: disable=unidiomatic-typecheck  # exact class on purpose
     assert str(err).startswith("Ctx: ")
 
 
 def test_py_returns_plain_python_containers():
+    # dbus.Array/dbus.Struct subclass list/tuple, so isinstance() would not
+    # notice an unconverted value - the exact class has to be checked
     arr = sd._py(dbus.Array([dbus.String("x"), dbus.Int32(1)], signature="v"))
     struct = sd._py(dbus.Struct((dbus.String("x"), dbus.UInt32(2))))
     nested = sd._py(dbus.Dictionary({dbus.String("k"): dbus.Array([dbus.Boolean(1)])}))
 
-    assert type(arr) is list and arr == ["x", 1]
-    assert type(struct) is tuple and struct == ("x", 2)
-    assert type(nested["k"]) is list and nested["k"] == [True]
+    assert type(arr) is list and arr == ["x", 1]  # pylint: disable=unidiomatic-typecheck  # exact class on purpose
+    assert type(struct) is tuple and struct == ("x", 2)  # pylint: disable=unidiomatic-typecheck  # exact class on purpose
+    assert type(nested["k"]) is list and nested["k"] == [True]  # pylint: disable=unidiomatic-typecheck  # exact class on purpose
 
 
 # ---------------------------------------------------------------------------
@@ -194,9 +205,7 @@ def test_property_reads_resolve_the_unit_path_once():
 
 def test_unit_path_falls_back_to_load_unit():
     manager = FakeManager(
-        GetUnit=lambda unit: (_ for _ in ()).throw(
-            _dbus_error("org.freedesktop.systemd1.NoSuchUnit")
-        ),
+        GetUnit=_raising(_dbus_error("org.freedesktop.systemd1.NoSuchUnit")),
         LoadUnit=lambda unit: "/unit/loaded",
     )
     client = make_client(manager=manager)
@@ -207,7 +216,7 @@ def test_unit_path_falls_back_to_load_unit():
 
 def test_unit_file_error_message_names_units_from_generator():
     manager = FakeManager(
-        EnableUnitFiles=lambda names, runtime, force: (_ for _ in ()).throw(
+        EnableUnitFiles=_raising(
             _dbus_error("org.freedesktop.DBus.Error.AccessDenied", "denied")
         )
     )
@@ -257,13 +266,13 @@ def _job_client(job_methods, unit_props):
 
 def test_start_wait_when_job_finished_before_it_could_be_inspected():
     # e.g. starting an already running unit: the job is gone immediately
-    client, _ = _job_client({"Get": _gone}, {"ActiveState": "active"})
+    client, _unused = _job_client({"Get": _gone}, {"ActiveState": "active"})
 
     assert client.start_wait("a.service") == "done"
 
 
 def test_wait_job_poll_detects_failed_start():
-    client, _ = _job_client({"Get": _gone}, {"ActiveState": "failed"})
+    client, _unused = _job_client({"Get": _gone}, {"ActiveState": "failed"})
 
     assert client.start_wait("a.service", raise_on_fail=False) == "failed"
     with pytest.raises(sd.JobFailedError):
@@ -309,7 +318,7 @@ class _FakeGLib:
 
 def test_wait_job_glib_does_not_hang_when_job_already_finished(monkeypatch):
     monkeypatch.setattr(sd, "GLib", _FakeGLib)
-    client, _ = _job_client({"Get": _gone}, {"ActiveState": "active"})
+    client, _unused = _job_client({"Get": _gone}, {"ActiveState": "active"})
     client._glib_enabled = True
     client._signals_enabled = True  # skip Subscribe()
 
@@ -355,7 +364,7 @@ def _match_client():
 
 
 def test_match_units_reports_runtime_state_of_aliases():
-    client, _ = _match_client()
+    client, _unused = _match_client()
 
     units = {u.name: u for u in client.match_units([r"^dbus\.service$"])}
 
@@ -377,7 +386,7 @@ def test_match_units_unloaded_unit_file_stays_inactive_without_extra_calls():
 
 
 def test_match_units_merges_loaded_units_and_unit_files():
-    client, _ = _match_client()
+    client, _unused = _match_client()
 
     names = [u.name for u in client.match_units([r"^dbus"])]
 

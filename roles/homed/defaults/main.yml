@@ -5,4 +5,3 @@ systemd_homed: {}
   # default_filesystem_type: ""     # btrfs
 
 ...
-

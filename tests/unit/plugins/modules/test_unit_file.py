@@ -13,11 +13,11 @@ __metaclass__ = type
 import copy
 import os
 import stat
-import unittest.mock as mock
+from unittest import mock
 
 import pytest
 
-import ansible_collections.bodsch.systemd.plugins.module_utils.unit_files as unit_files
+from ansible_collections.bodsch.systemd.plugins.module_utils import unit_files
 import ansible_collections.bodsch.systemd.plugins.modules.unit_file as uf
 from ansible_collections.bodsch.systemd.plugins.modules.unit_file import (
     SystemdUnitFile,
@@ -170,7 +170,7 @@ def _run(params):
 
 
 def test_run_is_idempotent(user_env):
-    _, params = user_env
+    _unused, params = user_env
     p = params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT)
 
     assert _run(p)["changed"]
@@ -178,7 +178,7 @@ def test_run_is_idempotent(user_env):
 
 
 def test_run_reports_change_when_only_drop_in_changes(user_env):
-    _, params = user_env
+    _unused, params = user_env
     _run(params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT))
 
     result = _run(params(drop_ins=[_drop_in("env", "A=2")], unit_file=_UNIT))
@@ -187,7 +187,7 @@ def test_run_reports_change_when_only_drop_in_changes(user_env):
 
 
 def test_run_reports_change_when_earlier_drop_in_changes(user_env):
-    _, params = user_env
+    _unused, params = user_env
     _run(params(drop_ins=[_drop_in("first", "A=1"), _drop_in("second", "B=1")]))
 
     result = _run(
@@ -198,7 +198,7 @@ def test_run_reports_change_when_earlier_drop_in_changes(user_env):
 
 
 def test_run_does_not_mutate_module_params(user_env):
-    _, params = user_env
+    _unused, params = user_env
     p = params(drop_ins=[_drop_in("env", "A=1")], unit_file=_UNIT)
     module = FakeModule(copy.deepcopy(p))
 

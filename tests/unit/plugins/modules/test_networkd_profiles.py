@@ -87,7 +87,7 @@ def run_profile(tmp_path, check_mode=False, diff=False, **params):
 
 
 def test_profile_renders_repeated_sections(tmp_path):
-    result, _ = run_profile(tmp_path)
+    result, _unused = run_profile(tmp_path)
 
     content = (tmp_path / "network" / "eth0.network").read_text()
     assert result["changed"]
@@ -98,7 +98,7 @@ def test_profile_renders_repeated_sections(tmp_path):
 
 def test_profile_is_idempotent(tmp_path):
     run_profile(tmp_path)
-    result, _ = run_profile(tmp_path)
+    result, _unused = run_profile(tmp_path)
 
     assert not result["changed"]
     assert result["msg"] == "Profile is unchanged."
@@ -107,7 +107,7 @@ def test_profile_is_idempotent(tmp_path):
 def test_profile_applies_mode_without_content_change(tmp_path):
     run_profile(tmp_path)
 
-    result, _ = run_profile(tmp_path, mode="0600")
+    result, _unused = run_profile(tmp_path, mode="0600")
 
     assert result["changed"]
     assert _mode(tmp_path / "network" / "eth0.network") == 0o600
@@ -130,7 +130,7 @@ def test_profile_creates_missing_directory_with_0755(tmp_path):
 
 
 def test_profile_check_mode_writes_nothing(tmp_path):
-    result, _ = run_profile(tmp_path, check_mode=True)
+    result, _unused = run_profile(tmp_path, check_mode=True)
 
     assert result["changed"]
     assert result["msg"] == "Profile would be created."
@@ -138,7 +138,7 @@ def test_profile_check_mode_writes_nothing(tmp_path):
 
 
 def test_profile_diff(tmp_path):
-    result, _ = run_profile(tmp_path, diff=True)
+    result, _unused = run_profile(tmp_path, diff=True)
 
     path = tmp_path / "network" / "eth0.network"
     assert result["diff"] == dict(before="", after=path.read_text())
@@ -147,7 +147,7 @@ def test_profile_diff(tmp_path):
 def test_profile_absent_removes_file(tmp_path):
     run_profile(tmp_path)
 
-    result, _ = run_profile(tmp_path, state="absent")
+    result, _unused = run_profile(tmp_path, state="absent")
 
     assert result["changed"]
     assert not (tmp_path / "network" / "eth0.network").exists()
@@ -193,8 +193,8 @@ BATCH = {
 
 
 def test_profiles_write_and_are_idempotent(tmp_path):
-    first, _ = run_profiles(tmp_path, BATCH)
-    second, _ = run_profiles(tmp_path, BATCH)
+    first, _unused = run_profiles(tmp_path, BATCH)
+    second, _unused = run_profiles(tmp_path, BATCH)
 
     assert first["changed"] and not second["changed"]
     assert sorted(os.listdir(tmp_path / "network")) == ["br0.netdev", "eth0.network"]
@@ -203,7 +203,7 @@ def test_profiles_write_and_are_idempotent(tmp_path):
 def test_profiles_apply_mode_without_content_change(tmp_path):
     run_profiles(tmp_path, BATCH)
 
-    result, _ = run_profiles(tmp_path, BATCH, mode="0640")
+    result, _unused = run_profiles(tmp_path, BATCH, mode="0640")
 
     assert result["changed"]
     assert _mode(tmp_path / "network" / "br0.netdev") == 0o640
@@ -220,14 +220,14 @@ def test_profiles_do_not_touch_existing_directory_mode(tmp_path):
 
 
 def test_profiles_check_mode_writes_nothing(tmp_path):
-    result, _ = run_profiles(tmp_path, BATCH, check_mode=True)
+    result, _unused = run_profiles(tmp_path, BATCH, check_mode=True)
 
     assert result["changed"]
     assert not (tmp_path / "network").exists()
 
 
 def test_profiles_diff_lists_every_changed_file(tmp_path):
-    result, _ = run_profiles(tmp_path, BATCH, diff=True)
+    result, _unused = run_profiles(tmp_path, BATCH, diff=True)
 
     headers = sorted(d["after_header"] for d in result["diff"])
     assert headers == [
@@ -243,7 +243,7 @@ def test_profiles_purge_removes_only_unmanaged_profile_files(tmp_path):
     (directory / "README").write_text("keep me\n")
     os.symlink("/dev/null", directory / "99-default.link")  # masks a vendor file
 
-    result, _ = run_profiles(tmp_path, BATCH, purge=True)
+    result, _unused = run_profiles(tmp_path, BATCH, purge=True)
 
     assert result["purged"] == [str(directory / "old.network")]
     assert sorted(os.listdir(directory)) == [
@@ -300,7 +300,7 @@ def test_rollback_restores_previous_content_and_mode(tmp_path, fake_validator):
     previous.write_text("# previous\n")
     previous.chmod(0o600)
 
-    result, _ = run_profiles(tmp_path, BATCH, validate=True)
+    result, _unused = run_profiles(tmp_path, BATCH, validate=True)
 
     assert result["validation"]["rolled_back"] == [str(previous)]
     assert previous.read_text() == "# previous\n"
@@ -310,7 +310,7 @@ def test_rollback_restores_previous_content_and_mode(tmp_path, fake_validator):
 
 
 def test_rollback_removes_newly_created_profile(tmp_path, fake_validator):
-    result, _ = run_profiles(tmp_path, BATCH, validate=True)
+    result, _unused = run_profiles(tmp_path, BATCH, validate=True)
 
     assert result["validation"]["ok"]
     assert not (tmp_path / "network" / "eth0.network").exists()
@@ -325,7 +325,7 @@ def test_rollback_restores_purged_file(tmp_path, fake_validator, monkeypatch):
     directory.mkdir()
     (directory / "old.network").write_text("# old\n")
 
-    result, _ = run_profiles(tmp_path, BATCH, purge=True, validate=True)
+    result, _unused = run_profiles(tmp_path, BATCH, purge=True, validate=True)
 
     assert result["validation"]["rolled_back"] == [str(directory / "old.network")]
     assert (directory / "old.network").read_text() == "# old\n"

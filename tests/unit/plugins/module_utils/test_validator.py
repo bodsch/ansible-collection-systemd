@@ -44,14 +44,14 @@ def make(**kwargs):
 
 @pytest.mark.parametrize("value,expected", [(30, "30s"), (0, "0s"), ("5min", "5min"), (" 12h ", "12h")])
 def test_valid_timespans(value, expected):
-    validator, _ = make()
+    validator, _unused = make()
 
     assert validator.validate_timespan(value, "x") == (True, expected)
 
 
 @pytest.mark.parametrize("value", [None, "", "   ", True, False, 1.5, ["5min"], "soon"])
 def test_invalid_timespans(value):
-    validator, _ = make()
+    validator, _unused = make()
 
     ok, msg = validator.validate_timespan(value, "x")
 
@@ -82,7 +82,7 @@ def test_commands_always_go_through_run_command():
 
 
 def test_timer_options_are_mapped_and_normalized():
-    validator, _ = make()
+    validator, _unused = make()
 
     result = validator.validate_timer_options(
         {"persistent": True, "randomized_delay_sec": "5min", "OnBootSec": 30, "Unit": None}
@@ -101,7 +101,7 @@ def test_invalid_timer_timespan_fails():
 
 
 def test_unit_and_install_options_are_mapped():
-    validator, _ = make()
+    validator, _unused = make()
 
     assert validator.validate_unit_options({"description": "x", "after": ["a.service"]}) == {
         "Description": "x",

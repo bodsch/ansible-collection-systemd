@@ -23,4 +23,3 @@ systemd_networkd_profiles:
   enable_resolved: false
 
 ...
-

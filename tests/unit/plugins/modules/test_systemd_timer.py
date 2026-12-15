@@ -146,7 +146,7 @@ def timer_env(tmp_path, monkeypatch):
 def test_run_diff_has_before_and_after_on_top_level(timer_env):
     path, run = timer_env
 
-    result, _ = run(diff=True)
+    result, _unused = run(diff=True)
 
     assert set(result["diff"]) == {"before", "after"}
     assert result["diff"]["before"] == ""
@@ -155,18 +155,18 @@ def test_run_diff_has_before_and_after_on_top_level(timer_env):
 
 
 def test_run_diff_only_in_diff_mode(timer_env):
-    _, run = timer_env
+    _unused, run = timer_env
 
-    result, _ = run(diff=False)
+    result, _unused = run(diff=False)
 
     assert "diff" not in result
 
 
 def test_run_no_diff_without_content_change(timer_env):
-    _, run = timer_env
+    _unused, run = timer_env
     run()
 
-    result, _ = run(diff=True)
+    result, _unused = run(diff=True)
 
     assert not result["changed"]
     assert "diff" not in result
@@ -185,11 +185,11 @@ def test_run_applies_mode_change_without_content_change(timer_env):
 
 
 def test_run_reloads_daemon_only_on_content_change(timer_env):
-    _, run = timer_env
+    _unused, run = timer_env
 
-    _, first = run()
-    _, again = run()
-    _, changed = run(schedule={"hour": 3})
+    _unused, first = run()
+    _unused, again = run()
+    _unused, changed = run(schedule={"hour": 3})
 
     assert (first, again, changed) == (1, 0, 1)
 

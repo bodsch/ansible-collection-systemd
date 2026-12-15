@@ -70,7 +70,7 @@ def run(stdout="", **params):
 def test_json_output_is_parsed():
     stdout = "\n".join(json.dumps(e) for e in _entries(3)) + "\n"
 
-    result, _ = run(stdout, output="json")
+    result, _unused = run(stdout, output="json")
 
     assert [e["__CURSOR"] for e in result["entries"]] == ["s=c0", "s=c1", "s=c2"]
 
@@ -78,7 +78,7 @@ def test_json_output_is_parsed():
 def test_json_pretty_output_is_parsed():
     stdout = "\n".join(json.dumps(e, indent=8) for e in _entries(3)) + "\n"
 
-    result, _ = run(stdout, output="json-pretty")
+    result, _unused = run(stdout, output="json-pretty")
 
     assert [e["__CURSOR"] for e in result["entries"]] == ["s=c0", "s=c1", "s=c2"]
     assert result["entries"][1]["MESSAGE"] == "message 1 {with braces}"
@@ -87,13 +87,13 @@ def test_json_pretty_output_is_parsed():
 def test_unparsable_lines_are_skipped():
     stdout = "-- No entries --\n" + json.dumps(_entries(1)[0]) + "\n{broken\n"
 
-    result, _ = run(stdout, output="json")
+    result, _unused = run(stdout, output="json")
 
     assert [e["__CURSOR"] for e in result["entries"]] == ["s=c0"]
 
 
 def test_no_entries_for_text_output():
-    result, _ = run("Dec 15 host foo[1]: {not json}\n", output="short")
+    result, _unused = run("Dec 15 host foo[1]: {not json}\n", output="short")
 
     assert "entries" not in result
 
@@ -106,7 +106,7 @@ def test_no_entries_for_text_output():
 def test_cursor_is_last_entry_in_normal_order():
     stdout = "\n".join(json.dumps(e) for e in _entries(3))
 
-    result, _ = run(stdout, output="json")
+    result, _unused = run(stdout, output="json")
 
     assert result["cursor"] == "s=c2"
 
@@ -124,13 +124,13 @@ def test_cursor_is_first_entry_when_reversed(params):
     # newest first: s=c2, s=c1, s=c0
     stdout = "\n".join(json.dumps(e) for e in reversed(_entries(3)))
 
-    result, _ = run(stdout, output="json", **params)
+    result, _unused = run(stdout, output="json", **params)
 
     assert result["cursor"] == "s=c2"
 
 
 def test_no_cursor_without_entries():
-    result, _ = run("", output="json")
+    result, _unused = run("", output="json")
 
     assert result["entries"] == []
     assert "cursor" not in result
@@ -173,7 +173,7 @@ def test_follow_is_rejected_in_any_spelling(arguments):
     ],
 )
 def test_harmless_arguments_are_accepted(arguments):
-    _, module = run(arguments=arguments)
+    _unused, module = run(arguments=arguments)
 
     assert module.commands[0][-len(arguments):] == arguments
 
@@ -184,7 +184,7 @@ def test_harmless_arguments_are_accepted(arguments):
 
 
 def test_command_line_combines_scalar_and_list_options():
-    _, module = run(
+    _unused, module = run(
         unit="a.service",
         units=["b.service", "a.service"],
         identifier="cron",

@@ -8,7 +8,7 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import fnmatch
-import unittest.mock as mock
+from unittest import mock
 
 import pytest
 
@@ -95,7 +95,7 @@ def run(client, **params):
 
 
 def test_fast_path_unknown_unit_is_not_found():
-    result, _ = run(FakeClient(), name=["no-such-unit"])
+    result, _unused = run(FakeClient(), name=["no-such-unit"])
 
     assert not result["found"]
     assert result["service"] is None
@@ -107,7 +107,7 @@ def test_fast_path_unknown_unit_fails_must_exist():
 
 
 def test_fast_path_unknown_unit_is_not_found_with_runtime_fields_only():
-    result, _ = run(FakeClient(), name=["no-such-unit"], fields=["active_state"])
+    result, _unused = run(FakeClient(), name=["no-such-unit"], fields=["active_state"])
 
     assert not result["found"]
 
@@ -125,7 +125,7 @@ def test_fast_path_running_unit_without_unit_file_is_found():
         }
     )
 
-    result, _ = run(client, name=["ghost"])
+    result, _unused = run(client, name=["ghost"])
 
     assert result["found"]
     assert result["service"]["active_state"] == "active"
@@ -134,7 +134,7 @@ def test_fast_path_running_unit_without_unit_file_is_found():
 def test_fast_path_name_only_field_finds_installed_unit():
     client = FakeClient(file_states={"ssh.service": "enabled"})
 
-    result, _ = run(client, name=["ssh"], fields=["name"])
+    result, _unused = run(client, name=["ssh"], fields=["name"])
 
     assert result["found"]
     assert result["service"] == {"name": "ssh.service"}
@@ -153,7 +153,7 @@ def test_fast_path_name_only_field_finds_transient_unit():
         }
     )
 
-    result, _ = run(client, name=["run-u42"], fields=["name"])
+    result, _unused = run(client, name=["run-u42"], fields=["name"])
 
     assert result["found"]
 
@@ -172,7 +172,7 @@ def test_fast_path_enabled_states(file_state):
         },
     )
 
-    result, _ = run(client, name=["ssh"])
+    result, _unused = run(client, name=["ssh"])
 
     assert result["service"]["is_enabled"] is True
 
@@ -185,7 +185,7 @@ def test_fast_path_enabled_states(file_state):
 def test_glob_without_suffix_gets_service_appended():
     client = FakeClient()
 
-    result, _ = run(client, name=["php*-fpm", "nginx"])
+    result, _unused = run(client, name=["php*-fpm", "nginx"])
 
     assert result["patterns_used"] == ["php*-fpm.service", "nginx.service"]
     assert client.match_calls[0]["types"] == {"service"}
@@ -195,7 +195,7 @@ def test_regex_is_passed_through_unchanged():
     client = FakeClient()
     pattern = r"^(nginx|caddy|apache2)\.service$"
 
-    result, _ = run(client, name=[pattern], use_regex=True)
+    result, _unused = run(client, name=[pattern], use_regex=True)
 
     assert result["patterns_used"] == [pattern]
     assert client.match_calls[0]["patterns"] == [pattern]
@@ -231,7 +231,7 @@ def test_regex_result_is_found():
         is_masked=False,
     )
 
-    result, _ = run(
+    result, _unused = run(
         FakeClient(matches=[unit]), name=[r"^(nginx|caddy)\.service$"], use_regex=True
     )
 
@@ -308,8 +308,8 @@ def _ssh_unit():
 def test_exact_name_is_case_insensitive_like_a_glob():
     client = FakeClient(matches=[_ssh_unit()])
 
-    exact, _ = run(client, name=["SSH"])
-    glob, _ = run(FakeClient(matches=[_ssh_unit()]), name=["SS[H]"])
+    exact, _unused = run(client, name=["SSH"])
+    glob, _unused = run(FakeClient(matches=[_ssh_unit()]), name=["SS[H]"])
 
     assert exact["found"] and exact["service"]["name"] == "ssh.service"
     assert exact["services"] == glob["services"]
@@ -328,7 +328,7 @@ def test_exact_name_hit_does_not_need_the_match_path():
         },
     )
 
-    result, _ = run(client, name=["ssh"])
+    result, _unused = run(client, name=["ssh"])
 
     assert result["found"]
     assert client.match_calls == []
@@ -337,7 +337,7 @@ def test_exact_name_hit_does_not_need_the_match_path():
 def test_exact_name_miss_falls_back_to_case_insensitive_match():
     client = FakeClient()
 
-    result, _ = run(client, name=["no-such-unit"])
+    result, _unused = run(client, name=["no-such-unit"])
 
     assert not result["found"]
     # fnmatch.translate() output differs between Python versions (\Z vs \z)
