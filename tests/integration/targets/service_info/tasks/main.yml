@@ -1,0 +1,168 @@
+---
+# Integration tests for bodsch.systemd.service_info.
+#
+# Read-only: only systemd-journald.service / systemd-journald.socket are
+# queried - both exist and are active on every systemd host.
+
+- name: check whether systemd is the running service manager
+  ansible.builtin.stat:
+    path: /run/systemd/system
+  register: systemd_runtime
+
+- name: probe the module (detects a missing python3-dbus)
+  bodsch.systemd.service_info:
+    name: systemd-journald
+  register: probe
+  ignore_errors: true
+  when: systemd_runtime.stat.exists
+
+- name: report why the target is skipped
+  ansible.builtin.debug:
+    msg: >-
+      skipping service_info tests:
+      {{ 'systemd is not running' if not systemd_runtime.stat.exists
+         else 'python3-dbus is not available' }}
+  when: >-
+    not systemd_runtime.stat.exists
+    or (probe is failed and 'python3-dbus' in (probe.msg | default('')))
+
+- name: test service_info
+  when:
+    - systemd_runtime.stat.exists
+    - probe is not failed
+  block:
+
+    # --- exact name (fast path) ---------------------------------------------
+    - name: exact name
+      bodsch.systemd.service_info:
+        name: systemd-journald
+      register: exact
+
+    - name: assert the exact lookup found the running unit
+      ansible.builtin.assert:
+        that:
+          - exact is not changed
+          - exact.found
+          - exact.count == 1
+          - exact.patterns_used == ["systemd-journald.service"]
+          - exact.service.name == "systemd-journald.service"
+          - exact.service.active_state == "active"
+          - exact.service.installed
+
+    - name: exact name in a different case
+      bodsch.systemd.service_info:
+        name: SYSTEMD-JOURNALD
+      register: upper
+
+    - name: assert names are matched case-insensitively
+      ansible.builtin.assert:
+        that:
+          - upper.found
+          - upper.service.name == "systemd-journald.service"
+
+    # --- unknown units --------------------------------------------------------
+    - name: unknown unit
+      bodsch.systemd.service_info:
+        name: bodsch-no-such-unit-4711
+      register: unknown
+
+    - name: assert an unknown unit is not found
+      ansible.builtin.assert:
+        that:
+          - not unknown.found
+          - unknown.count == 0
+          - unknown.service is none
+          - unknown.services == []
+
+    - name: unknown unit with must_exist
+      bodsch.systemd.service_info:
+        name: bodsch-no-such-unit-4711
+        must_exist: true
+      register: must_exist
+      ignore_errors: true
+
+    - name: assert must_exist fails for an unknown unit
+      ansible.builtin.assert:
+        that:
+          - must_exist is failed
+          - "'bodsch-no-such-unit-4711.service' in must_exist.msg"
+
+    # --- globs and regex ------------------------------------------------------
+    - name: glob
+      bodsch.systemd.service_info:
+        name: "systemd-journal[d]"
+      register: glob
+
+    - name: assert the glob matched
+      ansible.builtin.assert:
+        that:
+          - glob.found
+          - "'systemd-journald.service' in (glob.services | map(attribute='name'))"
+          - glob.types_queried == ["service"]
+
+    - name: regex over two unit types
+      bodsch.systemd.service_info:
+        name: '^systemd-journald\.(service|socket)$'
+        use_regex: true
+      register: regex
+
+    - name: assert the regex was used unchanged and matched both units
+      ansible.builtin.assert:
+        that:
+          - regex.patterns_used == ['^systemd-journald\.(service|socket)$']
+          - regex.types_queried == ["service", "socket"]
+          - (regex.services | map(attribute='name') | sort)
+            == ["systemd-journald.service", "systemd-journald.socket"]
+
+    # --- fields / filters -----------------------------------------------------
+    - name: all fields
+      bodsch.systemd.service_info:
+        name: systemd-journald
+        fields: [all, name]
+      register: all_fields
+
+    - name: assert all fields are returned
+      ansible.builtin.assert:
+        that:
+          - all_fields.fields_returned | length == 14
+          - all_fields.service.kind == "service"
+          - all_fields.service.load_state == "loaded"
+          - all_fields.service.is_template is false
+
+    - name: invalid field
+      bodsch.systemd.service_info:
+        name: systemd-journald
+        fields: [no_such_field]
+      register: bad_field
+      ignore_errors: true
+
+    - name: assert an invalid field is rejected
+      ansible.builtin.assert:
+        that:
+          - bad_field is failed
+
+    - name: state filter and first_match
+      bodsch.systemd.service_info:
+        name: "systemd-journald*"
+        state: active
+        first_match: true
+      register: filtered
+
+    - name: assert first_match reports a single active unit
+      ansible.builtin.assert:
+        that:
+          - filtered.found
+          - filtered.services | length == 1
+          - filtered.service.active_state == "active"
+
+    - name: check mode is supported
+      bodsch.systemd.service_info:
+        name: systemd-journald
+      check_mode: true
+      register: check
+
+    - name: assert check mode returns the same result
+      ansible.builtin.assert:
+        that:
+          - check.found
+          - check.service == exact.service

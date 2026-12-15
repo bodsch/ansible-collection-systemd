@@ -1,0 +1,150 @@
+---
+
+name: plugins
+
+# Unit tests for all modules / module_utils and all integration targets.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'main'
+      - 'feature/**'
+      - 'fix/**'
+      - '!doc/**'
+    paths:
+      - 'plugins/**'
+      - 'tests/**'
+      - 'galaxy.yml'
+      - 'meta/runtime.yml'
+      - '.github/workflows/plugins.yml'
+
+  pull_request:
+    branches:
+      - 'main'
+      - 'feature/**'
+      - 'fix/**'
+      - '!doc/**'
+    paths:
+      - 'plugins/**'
+      - 'tests/**'
+      - 'galaxy.yml'
+      - 'meta/runtime.yml'
+      - '.github/workflows/plugins.yml'
+
+env:
+  PY_COLORS: '1'
+  ANSIBLE_FORCE_COLOR: '1'
+
+jobs:
+  units:
+    name: "units / python ${{ matrix.python_version }} / ansible-core ${{ matrix.ansible_core }}"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # oldest requires_ansible + Python of Ubuntu 22.04
+          - python_version: "3.10"
+            ansible_core: "2.17"
+          # Python of Debian 12
+          - python_version: "3.11"
+            ansible_core: "2.18"
+          - python_version: "3.12"
+            ansible_core: "latest"
+          - python_version: "3.13"
+            ansible_core: "latest"
+
+    steps:
+      # ansible-test requires the checkout to live at
+      # <something>/ansible_collections/<namespace>/<name>/
+      - name: check out the codebase into a collection layout
+        uses: actions/checkout@v7.0.1
+        with:
+          path: ansible_collections/bodsch/systemd
+
+      - name: 🐍 set up python
+        uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "${{ matrix.python_version }}"
+
+      # dbus-python is built from source; without it the SystemdClient /
+      # service_info tests would be skipped
+      - name: install build dependencies for dbus-python
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libdbus-1-dev libglib2.0-dev pkg-config
+
+      - name: install ansible-core and dbus-python
+        run: |
+          python -m pip install --upgrade pip
+          if [ "${{ matrix.ansible_core }}" = "latest" ]; then
+            python -m pip install ansible-core dbus-python
+          else
+            python -m pip install "ansible-core~=${{ matrix.ansible_core }}.0" dbus-python
+          fi
+
+      - name: install collection dependencies
+        run: ansible-galaxy collection install --collections-path "${{ github.workspace }}" 'bodsch.core:>=2.14'
+
+      - name: ansible-test units
+        working-directory: ansible_collections/bodsch/systemd
+        run: |
+          ansible-test units \
+            --local \
+            --requirements \
+            --python "${{ matrix.python_version }}"
+
+  integration:
+    name: "integration / ${{ matrix.target }} / python ${{ matrix.python_version }}"
+    runs-on: ubuntu-24.04
+    needs:
+      - units
+    strategy:
+      fail-fast: false
+      matrix:
+        python_version:
+          - "3.12"
+          - "3.13"
+        target:
+          # hermetic: render into a temporary directory - no root, no
+          # daemon-reload / enable / networkctl reload
+          - networkd_profiles
+          - systemd_timer
+          - unit_file
+          # read-only queries against the runner's systemd via D-Bus
+          - service_info
+
+    steps:
+      - name: check out the codebase into a collection layout
+        uses: actions/checkout@v7.0.1
+        with:
+          path: ansible_collections/bodsch/systemd
+
+      - name: 🐍 set up python
+        uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "${{ matrix.python_version }}"
+
+      - name: install build dependencies for dbus-python
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libdbus-1-dev libglib2.0-dev pkg-config
+
+      - name: install ansible-core and dbus-python
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core dbus-python
+
+      - name: install collection dependencies
+        run: ansible-galaxy collection install --collections-path "${{ github.workspace }}" 'bodsch.core:>=2.14'
+
+      - name: ansible-test integration (${{ matrix.target }})
+        working-directory: ansible_collections/bodsch/systemd
+        run: |
+          ansible-test integration \
+            --local \
+            --python "${{ matrix.python_version }}" \
+            ${{ matrix.target }}
