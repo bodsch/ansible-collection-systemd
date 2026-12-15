@@ -26,7 +26,41 @@ systemd_resolved: {}
   # read_etc_hosts: true
   # resolve_unicast_single_label: false
   # stale_retention_sec: 0
+
+systemd_resolved_system_service: {}
+  # service: systemd-resolved
+  # enabled: true
+  # state: started
 ```
+
+### Service
+
+`systemd_resolved_system_service` controls the `systemd-resolved` service. Keys
+that are not set keep their defaults (`service: systemd-resolved`,
+`enabled: true`). Without an explicit `state`, the state follows `enabled`:
+`started` when enabled, `stopped` when disabled.
+
+Disable the service on hosts that run their own resolver (unbound, dnsmasq, ...):
+
+```yaml
+systemd_resolved_system_service:
+  enabled: false
+```
+
+Before stopping systemd-resolved, make sure `/etc/resolv.conf` does not point to
+its stub resolver (`/run/systemd/resolve/stub-resolv.conf`): this role does not
+touch `/etc/resolv.conf`, and the host loses name resolution until the own
+resolver takes over. If systemd-resolved should keep running next to another
+resolver, `systemd_resolved.dns_stub_listener: false` frees port 53 instead.
+
+Do not combine a disabled service with `systemd_networkd_profiles.enable_resolved: true`
+from the `networkd` role - that role starts systemd-resolved again.
+
+Debian and Ubuntu ship `systemd-resolved` as a separate package, which this role
+does not install. If the unit is not installed, only `/etc/systemd/resolved.conf`
+is written and the service settings are skipped.
+
+A changed configuration restarts the service, unless it is meant to be stopped.
 
 ## freedesktop
 

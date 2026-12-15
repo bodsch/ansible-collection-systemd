@@ -7,22 +7,50 @@ dedicated role or a molecule scenario.
 
 ```
 tests/
-├── integration/targets/systemd_timer/    # timer integration target
-│   ├── aliases
-│   └── tasks/main.yml                    #  present / idempotency / check mode / absent / validation
-├── integration/targets/unit_file/        #  unit file integration target
-│   ├── aliases
-│   └── tasks/main.yml                    #  unit files / drop-ins / ownership / validation
-└── unit/plugins/modules/                 #  ansible-test unit tests
-    ├── test_systemd_timer.py             #  resolve_scope() / build_calendar_spec()
-    └── test_unit_file.py                 #  resolve_scope() / ensure_directory() / run()
+├── integration/targets/
+│   ├── networkd_profiles/        # networkd_profile + networkd_profiles: rendering / mode / purge / check mode
+│   ├── service_info/             # read-only D-Bus queries (needs systemd + python3-dbus, skips itself otherwise)
+│   ├── systemd_timer/            # present / idempotency / check mode / absent / validation
+│   └── unit_file/                # unit files / drop-ins / ownership / validation
+└── unit/plugins/
+    ├── test_python_compat.py     # plugins must run on Python 3.10 (Ubuntu 22.04; Debian 12 has 3.11)
+    ├── filter/
+    │   └── test_filters.py       # valid_list / service / service_settings
+    ├── module_utils/
+    │   ├── test_systemd.py       # SystemdClient with a faked D-Bus (skipped without python3-dbus)
+    │   └── test_unit_files.py    # resolve_scope / ensure_directory / install_file / remove_file
+    └── modules/
+        ├── test_journalctl.py
+        ├── test_module_docs.py   # DOCUMENTATION / EXAMPLES / RETURN of every module are valid YAML
+        ├── test_networkd_profiles.py
+        ├── test_service_info.py
+        ├── test_systemd_timer.py
+        └── test_unit_file.py
 ```
 
-The `systemd_timer` tests are hermetic: they render unit files into a temporary
-directory with `daemon_reload: false` and without `enabled`, so they need
-neither root, `python3-dbus` nor a running service manager.
-The `unit_file` integration tests likewise use a temporary directory and do not
-require root or a running service manager.
+The `unit_file`, `systemd_timer` and `networkd_profiles` integration targets
+are hermetic: they render into a temporary directory (no `daemon_reload`, no
+`enabled`, no `validate`), so they need neither root, `python3-dbus` nor a
+running service manager. `service_info` queries the real system manager
+read-only and skips itself when systemd is not running or `python3-dbus` is
+missing.
+
+## CI
+
+| Workflow | Runs |
+| :---- | :---- |
+| `.github/workflows/plugins.yml` | `ansible-test sanity` for `plugins/`, all unit tests (Python 3.10 / ansible-core 2.17, 3.11 / 2.18, 3.12 and 3.13 / latest, with `dbus-python`) and all integration targets (Python 3.12 and 3.13) |
+| `.github/workflows/<role>.yml` | molecule scenarios of the respective role |
+
+### Sanity ignores
+
+`tests/sanity/ignore-<ansible-core version>.txt` exempts two
+`validate-modules` rules that only apply to collections shipped with the
+Ansible community package (`missing-gplv3-license` - this collection is
+Apache-2.0 licensed - and `import-before-documentation`). ansible-test only
+reads the file for the running ansible-core version: when a new ansible-core
+release becomes "latest" in CI, copy the newest file to
+`ignore-<new version>.txt`.
 
 ## Running with `ansible-test` (official)
 
@@ -33,10 +61,11 @@ count). With the checkout located accordingly:
 ```sh
 cd .../ansible_collections/bodsch/systemd
 
-ansible-test units       --local --python 3.12 systemd_timer
-ansible-test units       --local --python 3.12 unit_file
+ansible-test units       --local --python 3.12
 ansible-test integration --local --python 3.12 systemd_timer
 ansible-test integration --local --python 3.12 unit_file
+ansible-test integration --local --python 3.12 networkd_profiles
+ansible-test integration --local --python 3.12 service_info
 ```
 
 The `unit_file` unit and integration tests require the `bodsch.core` collection
@@ -55,9 +84,7 @@ export ANSIBLE_COLLECTIONS_PATH="/tmp/sdtest:$HOME/.ansible/collections"
 ### Unit tests via pytest
 
 ```sh
-PYTHONPATH=/tmp/sdtest python3 -m pytest \
-    tests/unit/plugins/modules/test_systemd_timer.py \
-    tests/unit/plugins/modules/test_unit_file.py -v
+PYTHONPATH=/tmp/sdtest:$HOME/.ansible/collections python3 -m pytest tests/unit -v
 ```
 
 ### Integration target via a wrapper play

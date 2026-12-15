@@ -1,5 +1,4 @@
-#!/usr/bin/python3
-# -*- coding: utf-8 -*-
+#!/usr/bin/python
 
 # (c) 2020-2026, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -20,18 +19,24 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 
 try:
     from ansible_collections.bodsch.systemd.plugins.module_utils.systemd import (
+        DBUS_IMPORT_ERROR,
+        ENABLED_STATES,
+        HAS_DBUS,
+        MASKED_STATES,
         SystemdClient,
         SystemdError,
         UnitStatus,
     )
-    HAS_SYSTEMD_CLIENT = True
-    SYSTEMD_CLIENT_IMPORT_ERROR: Optional[str] = None
+
+    # module_utils imports without python3-dbus; report that case here
+    HAS_SYSTEMD_CLIENT = HAS_DBUS
+    SYSTEMD_CLIENT_IMPORT_ERROR: str | None = DBUS_IMPORT_ERROR
 except ImportError as exc:
     HAS_SYSTEMD_CLIENT = False
     SYSTEMD_CLIENT_IMPORT_ERROR = str(exc)
@@ -64,11 +69,14 @@ options:
     description:
       - One or more unit names / glob patterns / regular expressions.
       - A scalar value is auto-promoted to a single-element list.
-      - Patterns without a recognized unit suffix
+      - Names and globs are matched case-insensitively. A single exact name is
+        first looked up directly (fast path); only if that finds nothing, the
+        full unit list is searched.
+      - Names and globs without a recognized unit suffix
         (C(.service), C(.socket), C(.timer), C(.mount), C(.path), C(.target),
         C(.slice), C(.scope), C(.device), C(.swap), C(.automount))
-        get C(.service) appended automatically.
-      - See C(use_regex) for how patterns are interpreted.
+        get C(.service) appended automatically. Regular expressions are never
+        modified, see C(use_regex).
     type: list
     elements: str
     required: true
@@ -78,8 +86,8 @@ options:
       - Defaults to a compact set (C(name), C(active_state), C(is_enabled),
         C(installed)) - enough to answer "is it there and running?".
       - Pass a list of field names to opt-in to more.
-      - Pass ``["all"]`` for the full payload (equivalent to the previous
-        default).
+      - Include C(all) for the full payload (equivalent to the previous
+        default); other entries are then ignored.
       - Unknown field names cause the task to fail.
       - C(name) is always retained regardless of this setting.
     type: list
@@ -107,6 +115,9 @@ options:
         case-insensitive regex.
       - When C(true), each pattern is passed through unchanged and applied
         with C(re.search), so partial matches are possible.
+      - In regex mode, the unit types to query are derived from the suffixes
+        mentioned in the patterns (e.g. C(\\.timer) or C(\\.(service|socket)));
+        if no suffix is mentioned, only C(.service) units are queried.
     type: bool
     default: false
   state:
@@ -115,8 +126,9 @@ options:
       - C(any) returns everything that matched.
       - C(loaded) keeps units currently loaded by systemd.
       - C(active) keeps units whose active state is C(active).
-      - C(enabled) keeps units whose unit file state is
-        C(enabled)/C(enabled-runtime)/C(alias) and not masked.
+      - C(enabled) keeps units whose unit file state is C(enabled),
+        C(enabled-runtime), C(linked), C(linked-runtime) or C(alias) and that
+        are not masked.
     type: str
     choices: [any, loaded, active, enabled]
     default: any
@@ -144,6 +156,11 @@ options:
   scope:
     description:
       - Which systemd instance to query.
+      - C(user) queries the service manager of the user the module runs as;
+        use C(become_user) to select the user. That user's systemd instance
+        must be running (active session or C(loginctl enable-linger <user>)).
+      - The user bus is taken from C(DBUS_SESSION_BUS_ADDRESS), otherwise from
+        C($XDG_RUNTIME_DIR/bus) or C(/run/user/<uid>/bus).
     type: str
     choices: [system, user]
     default: system
@@ -181,11 +198,18 @@ EXAMPLES = """
   bodsch.systemd.service_info:
     name: "^(nginx|caddy|apache2)\\\\.service$"
     use_regex: true
+
+- name: query a per-user unit of alice
+  bodsch.systemd.service_info:
+    name: backup.timer
+    scope: user
+  become: true
+  become_user: alice
 """
 
 RETURN = """
-# changed:
-  description: Always ``false`` (read-only module).
+changed:
+  description: Always C(false) (read-only module).
   type: bool
   returned: always
 found:
@@ -233,16 +257,16 @@ services:
       description: Human-readable description (empty for units not loaded).
       type: str
     active_state:
-      description: ``active`` / ``inactive`` / ``failed`` / ...
+      description: C(active) / C(inactive) / C(failed) / ...
       type: str
     sub_state:
       description: Unit-type specific sub-state (``running``, ``dead``, ...).
       type: str
     load_state:
-      description: ``loaded`` / ``not-found`` / ``masked`` / ``error`` or null.
+      description: C(loaded) / C(not-found) / C(masked) / C(error) or null.
       type: str
     unit_file_state:
-      description: ``enabled`` / ``disabled`` / ``static`` / ``masked`` / ... or null.
+      description: C(enabled) / C(disabled) / C(static) / C(masked) / ... or null.
       type: str
     is_enabled:
       description: True if effectively enabled (and not masked).
@@ -269,10 +293,23 @@ services:
 
 # ---------------------------------------------------------------------------------------
 
-_UNIT_SUFFIXES: Tuple[str, ...] = (
-    "service", "socket", "timer", "mount", "automount",
-    "swap", "target", "path", "device", "scope", "slice",
+_UNIT_SUFFIXES: tuple[str, ...] = (
+    "service",
+    "socket",
+    "timer",
+    "mount",
+    "automount",
+    "swap",
+    "target",
+    "path",
+    "device",
+    "scope",
+    "slice",
 )
+
+# a unit suffix in a regex: after ".", "(" or "|" - e.g. "\.timer",
+# "\.(service|socket)"; not "dbus-socket-proxy"
+_REGEX_SUFFIX = re.compile(r"[.(|](" + "|".join(_UNIT_SUFFIXES) + r")\b")
 
 
 class ServiceInfo:
@@ -281,27 +318,39 @@ class ServiceInfo:
 
     Optimized read-only wrapper around ``SystemdClient``. When the caller
     provides a single exact name (no wildcards, no regex), a direct D-Bus
-    lookup is used and the more expensive ``ListUnits``/``ListUnitFiles``
-    pair is skipped entirely. Callers may also restrict the returned
+    lookup is tried first; the more expensive ``ListUnits``/``ListUnitFiles``
+    pair is only needed if that finds nothing (the name is then matched
+    case-insensitively, like a glob). Callers may also restrict the returned
     fields via the ``fields`` parameter to keep the payload small.
     """
 
-    _GLOB_CHARS: Tuple[str, ...] = ("*", "?", "[")
+    _GLOB_CHARS: tuple[str, ...] = ("*", "?", "[")
 
     # Superset of everything a match result can expose. Kept in sync with
     # :meth:`_serialize` and the module's RETURN documentation.
-    ALL_FIELDS: Tuple[str, ...] = (
-        "name", "kind", "description",
-        "active_state", "sub_state",
-        "load_state", "unit_file_state",
-        "is_enabled", "is_masked",
-        "installed", "loaded",
-        "is_template", "is_instance", "template_base",
+    ALL_FIELDS: tuple[str, ...] = (
+        "name",
+        "kind",
+        "description",
+        "active_state",
+        "sub_state",
+        "load_state",
+        "unit_file_state",
+        "is_enabled",
+        "is_masked",
+        "installed",
+        "loaded",
+        "is_template",
+        "is_instance",
+        "template_base",
     )
 
     # Sensible defaults: enough to answer "does it exist and is it running".
-    DEFAULT_FIELDS: Tuple[str, ...] = (
-        "name", "active_state", "is_enabled", "installed",
+    DEFAULT_FIELDS: tuple[str, ...] = (
+        "name",
+        "active_state",
+        "is_enabled",
+        "installed",
     )
 
     def __init__(self, module: AnsibleModule) -> None:
@@ -309,8 +358,9 @@ class ServiceInfo:
         :param module: The active AnsibleModule instance.
         """
         self.module: AnsibleModule = module
+        self.module.log("ServiceInfo::__init__()")
 
-        self.raw_names: List[str] = list(module.params["name"] or [])
+        self.raw_names: list[str] = list(module.params["name"] or [])
         self.use_regex: bool = bool(module.params["use_regex"])
         self.state_filter: str = module.params["state"]
         self.first_match: bool = bool(module.params["first_match"])
@@ -318,17 +368,17 @@ class ServiceInfo:
         self.include_templates: bool = bool(module.params["include_templates"])
         self.include_instances: bool = bool(module.params["include_instances"])
         self.scope: str = module.params["scope"]
-        self.fields: Tuple[str, ...] = self._resolve_fields(
-            module.params.get("fields")
-        )
+        self.fields: tuple[str, ...] = self._resolve_fields(module.params.get("fields"))
 
-        self.patterns: List[str] = self._normalize_patterns(self.raw_names)
-        self.types: Set[str] = self._derive_types(self.patterns)
-        self.regexes: List[str] = self._to_regexes(self.patterns, self.use_regex)
+        self.patterns: list[str] = self._normalize_patterns(
+            self.raw_names, self.use_regex
+        )
+        self.types: set[str] = self._derive_types(self.patterns, self.use_regex)
+        self.regexes: list[str] = self._to_regexes(self.patterns, self.use_regex)
 
     # -- public API ----------------------------------------------------------------------
 
-    def run(self) -> Dict[str, Any]:
+    def run(self) -> dict[str, Any]:
         """
         Execute the query and assemble the result dict.
 
@@ -339,9 +389,13 @@ class ServiceInfo:
 
         try:
             with SystemdClient(user_manager=(self.scope == "user")) as client:
+                services: list[dict[str, Any]] = []
                 if self._can_use_fast_path():
                     services = self._fast_path(client, self.patterns[0])
-                else:
+                # The fast path is an exact, case-sensitive lookup. On a miss,
+                # the name is matched like a glob without wildcards (case-
+                # insensitive), so "SSH" behaves the same as "SS[H]".
+                if not services:
                     services = self._match_path(client)
         except SystemdError as exc:
             self.module.fail_json(
@@ -382,8 +436,8 @@ class ServiceInfo:
                 changed=False,
             )
 
-        first: Optional[Dict[str, Any]] = services[0] if services else None
-        reported: List[Dict[str, Any]] = (
+        first: dict[str, Any] | None = services[0] if services else None
+        reported: list[dict[str, Any]] = (
             [first] if (self.first_match and first) else services
         )
 
@@ -417,16 +471,16 @@ class ServiceInfo:
 
     def _fast_path(
         self,
-        client: "SystemdClient",
+        client: SystemdClient,
         name: str,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """
         Resolve a single exact unit name with the cheapest possible calls.
 
-        Only the fields actually requested are populated so we can skip any
-        D-Bus call that would only feed unused data. ``installed`` alone
-        needs a single ``GetUnitFileState``; ``active_state``/``sub_state``
-        additionally require ``GetUnit`` + a property fetch.
+        ``GetUnitFileState`` is always queried (existence + install state).
+        Runtime properties are only fetched if a runtime field is requested
+        or if there is no unit file - then they decide whether the unit
+        exists at all.
 
         :param client: The connected SystemdClient.
         :param name: Exact unit name.
@@ -436,33 +490,26 @@ class ServiceInfo:
             {"active_state", "sub_state", "load_state", "description", "loaded"}
             & set(self.fields)
         )
-        needs_file: bool = bool(
-            {"unit_file_state", "is_enabled", "is_masked", "installed"}
-            & set(self.fields)
-        )
 
         # Cheapest existence check first: does a unit file exist?
-        file_state: Optional[str] = None
+        file_state: str | None = None
         installed: bool = False
-        if needs_file:
-            try:
-                file_state = client._manager.GetUnitFileState(name)
-                file_state = str(file_state) if file_state is not None else None
-                installed = True
-            except Exception:  # noqa: BLE001 - covers DBusException + subclasses
-                installed = False
+        try:
+            file_state = client.get_unit_file_state(name)
+            installed = True
+        except SystemdError:
+            installed = False
 
-        # If we never needed runtime info and the file doesn't exist, we're done.
-        if not needs_runtime and not installed:
-            return []
-
-        active_state: Optional[str] = None
-        sub_state: Optional[str] = None
-        load_state: Optional[str] = None
+        active_state: str | None = None
+        sub_state: str | None = None
+        load_state: str | None = None
         description: str = ""
         loaded: bool = False
 
-        if needs_runtime:
+        # Runtime data is needed for the requested fields - or to decide
+        # whether a unit without unit file exists at all (transient units,
+        # units whose file was deleted while running).
+        if needs_runtime or not installed:
             try:
                 props = client.get_unit_properties(
                     name,
@@ -474,18 +521,23 @@ class ServiceInfo:
                 description = props.get("Description") or ""
                 loaded = load_state == "loaded"
             except SystemdError:
-                # Not loaded and no unit file either - genuinely not there.
+                # e.g. templates (foo@.service) cannot be loaded
                 if not installed:
                     return []
 
-        is_masked: bool = (file_state or "").lower() in {"masked", "masked-runtime"}
-        is_enabled: bool = (
-            (file_state or "").lower()
-            in {"enabled", "enabled-runtime", "linked", "linked-runtime", "alias"}
-            and not is_masked
-        )
+            # systemd loads unknown units on demand and reports them as
+            # LoadState "not-found" / ActiveState "inactive"
+            if (
+                not installed
+                and load_state == "not-found"
+                and active_state in (None, "inactive")
+            ):
+                return []
 
-        entry: Dict[str, Any] = self._build_entry(
+        is_masked: bool = (file_state or "").lower() in MASKED_STATES
+        is_enabled: bool = (file_state or "").lower() in ENABLED_STATES and not is_masked
+
+        entry: dict[str, Any] = self._build_entry(
             name=name,
             active_state=active_state,
             sub_state=sub_state,
@@ -501,14 +553,14 @@ class ServiceInfo:
 
     # -- match path (patterns / globs / regex) -------------------------------------------
 
-    def _match_path(self, client: "SystemdClient") -> List[Dict[str, Any]]:
+    def _match_path(self, client: SystemdClient) -> list[dict[str, Any]]:
         """
         Full match path using ``SystemdClient.match_units``.
 
         :param client: The connected SystemdClient.
         :returns: List of serialized match entries.
         """
-        matches: List[UnitStatus] = client.match_units(
+        matches: list[UnitStatus] = client.match_units(
             patterns=self.regexes,
             types=self.types or set(_UNIT_SUFFIXES),
             flags=0 if self.use_regex else re.IGNORECASE,
@@ -518,7 +570,7 @@ class ServiceInfo:
 
     # -- serialization / classification -------------------------------------------------
 
-    def _serialize(self, unit: "UnitStatus") -> Dict[str, Any]:
+    def _serialize(self, unit: UnitStatus) -> dict[str, Any]:
         """
         Turn a :class:`UnitStatus` dataclass into a plain, fully-populated dict.
 
@@ -546,16 +598,16 @@ class ServiceInfo:
         cls,
         *,
         name: str,
-        active_state: Optional[str],
-        sub_state: Optional[str],
-        load_state: Optional[str],
-        unit_file_state: Optional[str],
+        active_state: str | None,
+        sub_state: str | None,
+        load_state: str | None,
+        unit_file_state: str | None,
         description: str,
         installed: bool,
         loaded: bool,
         is_enabled: bool,
         is_masked: bool,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Assemble a full entry dict (all fields present) from raw inputs.
 
@@ -581,7 +633,7 @@ class ServiceInfo:
         )
 
     @staticmethod
-    def _classify(name: str) -> Tuple[bool, bool, Optional[str]]:
+    def _classify(name: str) -> tuple[bool, bool, str | None]:
         """
         Classify a unit name w.r.t. template semantics.
 
@@ -599,12 +651,14 @@ class ServiceInfo:
     # -- field projection ----------------------------------------------------------------
 
     @classmethod
-    def _resolve_fields(cls, requested: Optional[List[str]]) -> Tuple[str, ...]:
+    def _resolve_fields(cls, requested: list[str] | None) -> tuple[str, ...]:
         """
         Turn the ``fields`` parameter into a validated tuple.
 
-        Special value ``"all"`` expands to :attr:`ALL_FIELDS`. Unknown field
-        names raise via ``AnsibleModule.fail_json``.
+        The special value ``"all"`` (anywhere in the list) expands to
+        :attr:`ALL_FIELDS`. Unknown field names raise ``ValueError``, which
+        ``main()`` turns into ``fail_json`` (the argument spec already
+        restricts the choices; this guards direct use of the class).
 
         :param requested: Raw list from module params (may be None).
         :returns: Ordered, de-duplicated tuple of field names.
@@ -612,14 +666,14 @@ class ServiceInfo:
         if not requested:
             return cls.DEFAULT_FIELDS
 
-        # Sentinel: user passes ["all"] to opt into the full payload.
-        if len(requested) == 1 and requested[0] == "all":
+        # Sentinel: "all" opts into the full payload.
+        if "all" in requested:
             return cls.ALL_FIELDS
 
-        allowed: Set[str] = set(cls.ALL_FIELDS)
-        seen: Set[str] = set()
-        out: List[str] = []
-        unknown: List[str] = []
+        allowed: set[str] = set(cls.ALL_FIELDS)
+        seen: set[str] = set()
+        out: list[str] = []
+        unknown: list[str] = []
 
         # ``name`` is always retained so results are addressable.
         out.append("name")
@@ -643,7 +697,7 @@ class ServiceInfo:
 
         return tuple(out)
 
-    def _project_fields(self, entry: Dict[str, Any]) -> Dict[str, Any]:
+    def _project_fields(self, entry: dict[str, Any]) -> dict[str, Any]:
         """
         Reduce a full entry dict to the configured field whitelist.
 
@@ -655,22 +709,27 @@ class ServiceInfo:
     # -- pattern handling ---------------------------------------------------------------
 
     @staticmethod
-    def _normalize_patterns(names: List[str]) -> List[str]:
+    def _normalize_patterns(names: list[str], use_regex: bool = False) -> list[str]:
         """
-        Auto-append ``.service`` to patterns that lack a known unit suffix.
+        Strip and de-duplicate patterns; auto-append ``.service`` to names and
+        globs that lack a known unit suffix.
+
+        Regular expressions are left unchanged: appending a suffix would turn
+        e.g. ``^nginx\\.service$`` into ``^nginx\\.service$.service``.
 
         :param names: Raw pattern list from the caller.
+        :param use_regex: True if the patterns are regular expressions.
         :returns: Normalized pattern list.
         """
-        out: List[str] = []
-        seen: Set[str] = set()
+        out: list[str] = []
+        seen: set[str] = set()
         for raw in names:
             if not isinstance(raw, str):
                 continue
             candidate = raw.strip()
             if not candidate:
                 continue
-            if not ServiceInfo._has_known_suffix(candidate):
+            if not use_regex and not ServiceInfo._has_known_suffix(candidate):
                 candidate = f"{candidate}.service"
             if candidate not in seen:
                 out.append(candidate)
@@ -691,14 +750,26 @@ class ServiceInfo:
         return False
 
     @staticmethod
-    def _derive_types(patterns: List[str]) -> Set[str]:
+    def _derive_types(patterns: list[str], use_regex: bool = False) -> set[str]:
         """
-        Extract unit type suffixes from normalized patterns.
+        Extract the unit types to query from normalized patterns.
 
-        :param patterns: Normalized patterns (with suffix guaranteed).
+        Names/globs always end in a known suffix after normalization. For
+        regular expressions, suffixes written as ``\\.timer``, ``.timer`` or
+        inside a group like ``\\.(service|socket)`` are collected; without
+        any, only services are queried (same default as for names).
+
+        :param patterns: Normalized patterns.
+        :param use_regex: True if the patterns are regular expressions.
         :returns: Set of type strings without leading dot.
         """
-        found: Set[str] = set()
+        found: set[str] = set()
+
+        if use_regex:
+            for pattern in patterns:
+                found.update(_REGEX_SUFFIX.findall(pattern))
+            return found or {"service"}
+
         for pattern in patterns:
             for suffix in _UNIT_SUFFIXES:
                 if pattern.endswith(f".{suffix}"):
@@ -707,7 +778,7 @@ class ServiceInfo:
         return found
 
     @staticmethod
-    def _to_regexes(patterns: List[str], use_regex: bool) -> List[str]:
+    def _to_regexes(patterns: list[str], use_regex: bool) -> list[str]:
         """
         Convert normalized patterns to regex strings.
 
@@ -723,8 +794,8 @@ class ServiceInfo:
 
     def _apply_state_filter(
         self,
-        services: List[Dict[str, Any]],
-    ) -> List[Dict[str, Any]]:
+        services: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
         """
         Post-filter the merged list based on ``state``.
 
@@ -739,10 +810,10 @@ class ServiceInfo:
             return [s for s in services if s.get("active_state") == "active"]
         if self.state_filter == "enabled":
             return [
-                s for s in services
-                if s.get("is_enabled") and not s.get("is_masked")
+                s for s in services if s.get("is_enabled") and not s.get("is_masked")
             ]
         return services
+
 
 # ---------------------------------------------------------------------------------------
 
@@ -752,11 +823,13 @@ def main() -> None:
     Module entry point. Wires up the argument spec and delegates to
     :class:`ServiceInfo`.
     """
-    argument_spec: Dict[str, Any] = dict(
+    argument_spec: dict[str, Any] = dict(
         name=dict(required=True, type="list", elements="str"),
         use_regex=dict(required=False, type="bool", default=False),
         state=dict(
-            required=False, type="str", default="any",
+            required=False,
+            type="str",
+            default="any",
             choices=["any", "loaded", "active", "enabled"],
         ),
         first_match=dict(required=False, type="bool", default=False),
@@ -764,7 +837,9 @@ def main() -> None:
         include_templates=dict(required=False, type="bool", default=True),
         include_instances=dict(required=False, type="bool", default=True),
         scope=dict(
-            required=False, type="str", default="system",
+            required=False,
+            type="str",
+            default="system",
             choices=["system", "user"],
         ),
         fields=dict(
@@ -772,6 +847,7 @@ def main() -> None:
             type="list",
             elements="str",
             default=None,
+            choices=list(ServiceInfo.ALL_FIELDS) + ["all"],
         ),
     )
 

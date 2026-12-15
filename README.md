@@ -2,6 +2,18 @@
 
 Documentation for the collection.
 
+## Supported platforms
+
+| Distribution | Release | Python (target) | systemd |
+| :---- | :---- | :---- | :---- |
+| Debian | 12 (bookworm) and newer | 3.11 | 252 |
+| Ubuntu | 22.04 (jammy) and newer | 3.10 | 249 |
+
+- Managed nodes need **Python 3.10** or newer.
+- The controller needs **ansible-core 2.17** or newer.
+- RHEL and its derivatives (Rocky, Alma, CentOS, Fedora, ...) are out of scope.
+- Arch Linux is the primary development platform and is tested in CI as well.
+
 ## Roles
 
 | Role | | Description |
@@ -38,8 +50,26 @@ Documentation for the collection.
 | [bodsch.systemd.journalctl](./plugins/modules/journalctl.py)               | Query the systemd journal with a very limited number of possible parameters |
 | [bodsch.systemd.unit_file](./plugins/modules/unit_file.py)                 | This can be used to create a systemd unit file. The `service`, `timer` and `socket` types are supported. |
 | [bodsch.systemd.systemd_timer](./plugins/modules/systemd_timer.py)         | This can be used to create a systemd timer file, for the system or for a specific user, and optionally enable it / reload the manager. |
+| [bodsch.systemd.networkd_profile](./plugins/modules/networkd_profile.py)   | Manages a single systemd-networkd profile file. (`.link` / `.netdev` / `.network`) |
 | [bodsch.systemd.networkd_profiles](./plugins/modules/networkd_profiles.py) | Manages a whole set of systemd-networkd profile files. (`.link` / `.netdev` / `.network`) |
+| [bodsch.systemd.service_info](./plugins/modules/service_info.py)           | Locate systemd units by name, glob or regex via D-Bus (read-only). |
 
+
+### Filters
+
+| Name                      | Description |
+|:--------------------------|:----|
+| [bodsch.systemd.service_settings](./plugins/filter/systemd.py) | Merges partial user settings for a service (`service`, `enabled`, `state`) with role defaults; without an explicit `state`, a disabled service is also stopped. |
+| [bodsch.systemd.service](./plugins/filter/systemd.py)          | Finds a unit in `ansible_facts.services` by name prefix and state and returns its name. |
+| [bodsch.systemd.valid_list](./plugins/filter/lists.py)         | Keeps only allowed values of a list, preserving their order. |
+
+Example for a role that lets users switch a service off:
+
+```yaml
+systemd_homed_system_service: >-
+  {{ systemd_homed_system_service
+     | bodsch.systemd.service_settings(systemd_defaults_homed_system_service) }}
+```
 
 ## Installing this collection
 
@@ -80,7 +110,6 @@ be manually installed using pip:
 >
 > ```sh
 > #> apt-get install python3-dbus     # Debian / Ubuntu
-> #> dnf install python3-dbus         # Fedora / RHEL
 > #> pacman -S python-dbus            # Arch Linux
 > ```
 >

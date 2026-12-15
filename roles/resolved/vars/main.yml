@@ -26,4 +26,8 @@ systemd_defaults_resolved:
   resolve_unicast_single_label: ""          # false
   stale_retention_sec: ""                   # 0
 
+systemd_defaults_resolved_system_service:
+  service: systemd-resolved
+  enabled: true
+
 ...

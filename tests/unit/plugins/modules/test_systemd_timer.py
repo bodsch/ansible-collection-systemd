@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 # Unit tests for the pure helpers of the systemd_timer module.
 #
-# These exercise the calendar/scope logic without touching systemd, D-Bus or
-# the filesystem. Run with:
+# build_calendar_spec() is tested without touching systemd, D-Bus or the
+# filesystem; the run() tests render into tmp_path with daemon_reload and
+# enabled stubbed out. Scope resolution and file handling are tested in
+# tests/unit/plugins/module_utils/test_unit_files.py. Run with:
 #
 #   ansible-test units tests/unit/plugins/modules/test_systemd_timer.py
 #
@@ -15,9 +17,11 @@ from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
 
+import os
+import stat
+
 import pytest
 
-import ansible_collections.bodsch.systemd.plugins.modules.systemd_timer as st
 from ansible_collections.bodsch.systemd.plugins.modules.systemd_timer import (
     SystemdTimer,
 )
@@ -46,80 +50,6 @@ def make_timer():
 
 
 # ---------------------------------------------------------------------------
-# resolve_scope
-# ---------------------------------------------------------------------------
-
-def test_resolve_scope_system_defaults():
-    timer = make_timer()
-    base, owner, group = timer.resolve_scope("system", None, None, None, None)
-    assert base == "/lib/systemd/system"
-    assert owner == "root"
-    assert group == "root"
-
-
-def test_resolve_scope_system_explicit_overrides():
-    timer = make_timer()
-    base, owner, group = timer.resolve_scope(
-        "system", None, "/etc/systemd/system", "www-data", "www-data"
-    )
-    assert base == "/etc/systemd/system"
-    assert owner == "www-data"
-    assert group == "www-data"
-
-
-def test_resolve_scope_user_defaults(monkeypatch):
-    class _PW:
-        pw_dir = "/home/alice"
-        pw_gid = 1001
-
-    class _GR:
-        gr_name = "alice"
-
-    monkeypatch.setattr(st.pwd, "getpwnam", lambda name: _PW())
-    monkeypatch.setattr(st.grp, "getgrgid", lambda gid: _GR())
-
-    timer = make_timer()
-    base, owner, group = timer.resolve_scope("user", "alice", None, None, None)
-    assert base == "/home/alice/.config/systemd/user"
-    assert owner == "alice"
-    assert group == "alice"
-
-
-def test_resolve_scope_user_explicit_path_keeps_owner(monkeypatch):
-    class _PW:
-        pw_dir = "/home/alice"
-        pw_gid = 1001
-
-    class _GR:
-        gr_name = "alice"
-
-    monkeypatch.setattr(st.pwd, "getpwnam", lambda name: _PW())
-    monkeypatch.setattr(st.grp, "getgrgid", lambda gid: _GR())
-
-    timer = make_timer()
-    base, owner, group = timer.resolve_scope(
-        "user", "alice", "/custom/dir", None, None
-    )
-    # explicit path wins, owner/group still derived from the user
-    assert base == "/custom/dir"
-    assert owner == "alice"
-    assert group == "alice"
-
-
-def test_resolve_scope_unknown_user_fails(monkeypatch):
-    def _raise(name):
-        raise KeyError(name)
-
-    monkeypatch.setattr(st.pwd, "getpwnam", _raise)
-
-    timer = make_timer()
-    with pytest.raises(SystemExit):
-        timer.resolve_scope("user", "ghost", None, None, None)
-
-    assert "ghost" in timer.module.fail_args["msg"]
-
-
-# ---------------------------------------------------------------------------
 # build_calendar_spec
 # ---------------------------------------------------------------------------
 
@@ -143,3 +73,154 @@ def test_build_calendar_spec(schedule, expected):
 def test_build_calendar_spec_empty_returns_none():
     timer = make_timer()
     assert timer.build_calendar_spec({}) is None
+
+
+# ---------------------------------------------------------------------------
+# run(): file handling, diff and daemon-reload
+# ---------------------------------------------------------------------------
+
+
+class RunModule(FakeModule):
+    """FakeModule with params, check/diff mode and real mode handling."""
+
+    def __init__(self, params, check_mode=False, diff=False):
+        super().__init__()
+        self.params = params
+        self.check_mode = check_mode
+        self._diff = diff
+
+    def warn(self, msg):
+        pass
+
+    def set_owner_if_different(self, path, owner, changed):
+        return changed
+
+    def set_group_if_different(self, path, group, changed):
+        return changed
+
+    def set_mode_if_different(self, path, mode, changed):
+        wanted = int(mode, 8)
+        if stat.S_IMODE(os.stat(path).st_mode) == wanted:
+            return changed
+        if not self.check_mode:
+            os.chmod(path, wanted)
+        return True
+
+
+@pytest.fixture
+def timer_env(tmp_path, monkeypatch):
+    """Returns (timer_path, run(**overrides) -> (result, reload_calls))."""
+    reloads = []
+    monkeypatch.setattr(
+        SystemdTimer, "systemd_daemon_reload", lambda self: reloads.append(1)
+    )
+
+    def run(check_mode=False, diff=False, **overrides):
+        params = dict(
+            name="probe",
+            description=None,
+            state="present",
+            enabled=None,
+            daemon_reload=True,
+            scope="system",
+            user=None,
+            path=str(tmp_path),
+            unit={"Description": "probe"},
+            timer=None,
+            timer_validation=False,
+            install=None,
+            schedule={"hour": 2},
+            schedules=None,
+            owner="root",
+            group="root",
+            mode="0644",
+        )
+        params.update(overrides)
+        reloads.clear()
+        result = SystemdTimer(RunModule(params, check_mode, diff)).run()
+        return result, len(reloads)
+
+    return str(tmp_path / "probe.timer"), run
+
+
+def test_run_diff_has_before_and_after_on_top_level(timer_env):
+    path, run = timer_env
+
+    result, _unused = run(diff=True)
+
+    assert set(result["diff"]) == {"before", "after"}
+    assert result["diff"]["before"] == ""
+    with open(path) as fh:
+        assert result["diff"]["after"] == fh.read()
+
+
+def test_run_diff_only_in_diff_mode(timer_env):
+    _unused, run = timer_env
+
+    result, _unused = run(diff=False)
+
+    assert "diff" not in result
+
+
+def test_run_no_diff_without_content_change(timer_env):
+    _unused, run = timer_env
+    run()
+
+    result, _unused = run(diff=True)
+
+    assert not result["changed"]
+    assert "diff" not in result
+
+
+def test_run_applies_mode_change_without_content_change(timer_env):
+    path, run = timer_env
+    run()
+
+    result, reloads = run(mode="0600")
+
+    assert result["changed"]
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    # file attributes are irrelevant to the service manager
+    assert reloads == 0
+
+
+def test_run_reloads_daemon_only_on_content_change(timer_env):
+    _unused, run = timer_env
+
+    _unused, first = run()
+    _unused, again = run()
+    _unused, changed = run(schedule={"hour": 3})
+
+    assert (first, again, changed) == (1, 0, 1)
+
+
+def test_run_check_mode_writes_nothing_and_does_not_reload(timer_env):
+    path, run = timer_env
+
+    result, reloads = run(check_mode=True)
+
+    assert result["changed"]
+    assert not os.path.exists(path)
+    assert reloads == 0
+
+
+def test_run_absent_removes_file_and_reloads(timer_env):
+    path, run = timer_env
+    run()
+
+    result, reloads = run(state="absent")
+
+    assert result["changed"] and reloads == 1
+    assert not os.path.exists(path)
+
+
+def test_run_renders_booleans_lower_case_in_every_section(timer_env):
+    path, run = timer_env
+
+    run(unit={"Description": "probe", "RefuseManualStart": True}, install={"WantedBy": "timers.target", "Also": False})
+
+    with open(path) as fh:
+        content = fh.read()
+    assert "RefuseManualStart = true" in content
+    assert "Also = false" in content
+    assert "True" not in content and "False" not in content

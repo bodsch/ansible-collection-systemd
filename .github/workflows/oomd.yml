@@ -5,15 +5,9 @@ name: oomd
 on:
   workflow_dispatch:
     inputs:
-      logLevel:
-        description: 'Log level'
-        required: true
-        default: 'warning'
-        type: choice
-        options:
-          - info
-          - warning
-          - debug
+      branch:
+        description: "branch to test"
+        required: false
   push:
     branches:
       - 'main'
@@ -38,6 +32,10 @@ on:
       - 'roles/oomd/**'
       - '.github/workflows/oomd.yml'
 
+concurrency:
+  group: oomd-ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 env:
   COLLECTION_NAMESPACE: bodsch
   COLLECTION_NAME: systemd
@@ -45,16 +43,19 @@ env:
   ANSIBLE_FORCE_COLOR: '1'
 
 jobs:
-  debian:
+  default:
     name: "${{ matrix.image }} / ${{ matrix.scenario }} / ${{ matrix.ansible-version }} / ${{ matrix.python_version }}"
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
         image:
-          - debian:12
+          - debian:13
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - ubuntu:26.04
         ansible-version:
-          - '9.5'
+          - '13.0'
         python_version:
           - "3.12"
           - "3.13"
@@ -65,10 +66,12 @@ jobs:
 
     steps:
       - name: check out the codebase.
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.branch || github.event.pull_request.head.sha || github.sha }}
 
       - name: 🐍 set up python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v7.0.0
         with:
           python-version: "${{ matrix.python_version }}"
 
@@ -100,14 +103,17 @@ jobs:
     name: "${{ matrix.image }} / ${{ matrix.scenario }} / ${{ matrix.ansible-version }} / ${{ matrix.python_version }}"
     runs-on: ubuntu-22.04
     needs:
-      - debian
+      - default
     strategy:
       fail-fast: false
       matrix:
         image:
-          - debian:12
+          - debian:13
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - ubuntu:26.04
         ansible-version:
-          - '9.5'
+          - '13.0'
         python_version:
           - "3.12"
           - "3.13"
@@ -118,10 +124,12 @@ jobs:
 
     steps:
       - name: check out the codebase.
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.branch || github.event.pull_request.head.sha || github.sha }}
 
       - name: 🐍 set up python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v7.0.0
         with:
           python-version: "${{ matrix.python_version }}"
 

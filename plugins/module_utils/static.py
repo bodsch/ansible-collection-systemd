@@ -1,4 +1,5 @@
-# Whitelists für Strict-Mode (nicht vollständig, aber praxisnahe Basis)
+# Known keys per section, used for key normalization and the strict modes
+# (not exhaustive, but covers the common options).
 VALID_UNIT_KEYS = {
     "Description",
     "Documentation",
@@ -66,7 +67,7 @@ VALID_INSTALL_KEYS = {
     "DefaultInstance",
 }
 
-# Timer-Optionen, die Timespans sind
+# [Timer] options that take a timespan
 TIMER_TIMESPAN_KEYS = {
     "RandomizedDelaySec",
     "AccuracySec",
@@ -85,7 +86,7 @@ TIMER_TIMESPAN_PARAM_KEYS = {
     "on_unit_inactive_sec",
 }
 
-# Timer-Optionen, die boolsche Werte sind
+# [Timer] options that take a boolean
 TIMER_BOOL_KEYS = {
     "Persistent",
     "WakeSystem",
@@ -108,9 +109,8 @@ VALID_WEEKDAY_TOKENS = {
     "Sun",
 }
 
-# optionale Aliase
+# accepted weekday aliases (case-insensitive) -> systemd name
 WEEKDAY_ALIASES = {
-    # Englisch
     "mon": "Mon",
     "monday": "Mon",
     "tue": "Tue",

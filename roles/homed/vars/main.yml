@@ -4,4 +4,9 @@ systemd_defaults_homed:
   default_storage: ""             # one of "luks", "fscrypt", "directory", "subvolume", "cifs"
   default_filesystem_type: ""     # btrfs
 
+systemd_defaults_homed_system_service:
+  service: systemd-homed
+  enabled: true
+  # "state" is derived from "enabled" (started / stopped) unless set explicitly
+
 ...

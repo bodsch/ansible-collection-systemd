@@ -1,5 +1,4 @@
-#!/usr/bin/python3
-# -*- coding: utf-8 -*-
+#!/usr/bin/python
 
 # (c) 2020-2026, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -17,7 +16,7 @@ from __future__ import annotations
 
 import json
 import shlex
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -135,8 +134,10 @@ options:
   arguments:
     description:
       - Extra CLI arguments appended verbatim to the ``journalctl`` call.
-      - ``--follow``/``-f`` is rejected because it would block the Ansible
-        task forever.
+      - C(--follow)/C(-f) is rejected in any spelling (also combined short
+        options like C(-rf) or abbreviations like C(--foll)) because it
+        would block the Ansible task forever.
+      - C(-r)/C(--reverse) given here is honoured when determining C(cursor).
     type: list
     elements: str
     default: []
@@ -188,7 +189,7 @@ stdout:
   type: str
   returned: always
 stdout_lines:
-  description: ``stdout`` split on newlines.
+  description: C(stdout) split on newlines.
   type: list
   elements: str
   returned: always
@@ -205,8 +206,8 @@ entries:
   returned: when output is JSON
 cursor:
   description:
-    - Cursor of the last returned journal entry, suitable for chaining
-      subsequent calls via ``after_cursor``.
+    - Cursor of the newest returned journal entry (also with C(reverse)),
+      suitable for chaining subsequent calls via C(after_cursor).
     - Only populated when ``output`` is ``json`` or ``json-pretty``.
   type: str
   returned: when output is JSON and at least one entry was found
@@ -218,8 +219,49 @@ changed:
 
 # ---------------------------------------------------------------------------------------
 
-_FORBIDDEN_EXTRA_ARGS: Tuple[str, ...] = ("-f", "--follow")
-_JSON_FORMATS: Tuple[str, ...] = ("json", "json-pretty")
+_JSON_FORMATS: tuple[str, ...] = ("json", "json-pretty")
+
+# Short options of journalctl that take a value (systemd 262: -b -c -D -F -g
+# -i -M -n -o -p -S -T -t -u -U). In a cluster like "-rf" every character is
+# a flag up to the first of these; the rest is its value ("-uf" = unit "f").
+_SHORT_OPTS_WITH_VALUE = frozenset("bcDFgiMnopSTtuU")
+
+
+def _short_flags(arg: str) -> set[str]:
+    """
+    Return the flag characters of a short option cluster.
+
+    ``"-rf"`` -> ``{"r", "f"}``, ``"-uf"`` -> ``{"u"}`` (``f`` is the value
+    of ``-u``), long options and plain values -> empty set.
+    """
+    if not arg.startswith("-") or arg.startswith("--") or arg == "-":
+        return set()
+
+    flags: set[str] = set()
+    for char in arg[1:]:
+        flags.add(char)
+        if char in _SHORT_OPTS_WITH_VALUE:
+            break
+    return flags
+
+
+def _is_long_option(arg: str, option: str, min_prefix: int) -> bool:
+    """
+    True if ``arg`` selects the long ``option``, including unambiguous
+    abbreviations (getopt accepts e.g. ``--foll`` for ``--follow``).
+    """
+    if not arg.startswith("--"):
+        return False
+    name = arg[2:].split("=", 1)[0]
+    return len(name) >= min_prefix and option.startswith(name)
+
+
+def _selects(arguments: list[str], short: str, long: str, min_prefix: int) -> str | None:
+    """Return the first argument that selects ``-short``/``--long``, if any."""
+    for arg in arguments:
+        if short in _short_flags(arg) or _is_long_option(arg, long, min_prefix):
+            return arg
+    return None
 
 
 class JournalCtl:
@@ -238,31 +280,31 @@ class JournalCtl:
         self.module: AnsibleModule = module
         self._journalctl: str = module.get_bin_path("journalctl", required=True)
 
-        params: Dict[str, Any] = module.params
+        params: dict[str, Any] = module.params
 
-        self.units: List[str] = self._merge_scalar_and_list(
+        self.units: list[str] = self._merge_scalar_and_list(
             params.get("unit"), params.get("units")
         )
-        self.identifiers: List[str] = self._merge_scalar_and_list(
+        self.identifiers: list[str] = self._merge_scalar_and_list(
             params.get("identifier"), params.get("identifiers")
         )
 
-        self.lines: Optional[int] = params.get("lines")
+        self.lines: int | None = params.get("lines")
         self.reverse: bool = bool(params.get("reverse"))
-        self.since: Optional[str] = params.get("since")
-        self.until: Optional[str] = params.get("until")
-        self.priority: Optional[str] = params.get("priority")
-        self.grep: Optional[str] = params.get("grep")
-        self.boot: Optional[str] = params.get("boot")
-        self.output: Optional[str] = params.get("output")
-        self.cursor: Optional[str] = params.get("cursor")
-        self.after_cursor: Optional[str] = params.get("after_cursor")
+        self.since: str | None = params.get("since")
+        self.until: str | None = params.get("until")
+        self.priority: str | None = params.get("priority")
+        self.grep: str | None = params.get("grep")
+        self.boot: str | None = params.get("boot")
+        self.output: str | None = params.get("output")
+        self.cursor: str | None = params.get("cursor")
+        self.after_cursor: str | None = params.get("after_cursor")
         self.no_pager: bool = bool(params.get("no_pager"))
-        self.arguments: List[str] = list(params.get("arguments") or [])
+        self.arguments: list[str] = list(params.get("arguments") or [])
 
     # -- public API ----------------------------------------------------------------------
 
-    def run(self) -> Dict[str, Any]:
+    def run(self) -> dict[str, Any]:
         """
         Build the command line, invoke ``journalctl`` and assemble the
         result dict.
@@ -273,13 +315,13 @@ class JournalCtl:
         """
         self._reject_forbidden_args()
 
-        args: List[str] = self._build_args()
+        args: list[str] = self._build_args()
         rc, out, err = self._exec(args)
 
         out = out or ""
         err = err or ""
 
-        result: Dict[str, Any] = dict(
+        result: dict[str, Any] = dict(
             rc=rc,
             cmd=self._quote_cmd(args),
             stdout=out,
@@ -291,7 +333,7 @@ class JournalCtl:
         if self.output in _JSON_FORMATS:
             entries = self._parse_json_entries(out)
             result["entries"] = entries
-            last_cursor = self._extract_cursor(entries)
+            last_cursor = self._extract_cursor(entries, self._newest_first())
             if last_cursor:
                 result["cursor"] = last_cursor
 
@@ -310,9 +352,9 @@ class JournalCtl:
 
     @staticmethod
     def _merge_scalar_and_list(
-        scalar: Optional[str],
-        plural: Optional[List[str]],
-    ) -> List[str]:
+        scalar: str | None,
+        plural: list[str] | None,
+    ) -> list[str]:
         """
         Merge a scalar and a list-valued variant of the same logical option.
 
@@ -322,7 +364,7 @@ class JournalCtl:
         :param plural: List of values or ``None``.
         :returns: List of values.
         """
-        out: List[str] = []
+        out: list[str] = []
         seen: set = set()
         if scalar:
             out.append(scalar)
@@ -336,22 +378,31 @@ class JournalCtl:
 
     def _reject_forbidden_args(self) -> None:
         """
-        Fail fast if the caller injects flags that would break the module
-        (``--follow`` would block the Ansible run indefinitely).
-        """
-        for arg in self.arguments:
-            if arg in _FORBIDDEN_EXTRA_ARGS:
-                self.module.fail_json(
-                    msg=f"Argument {arg!r} is not allowed in 'arguments'"
-                )
+        Fail fast if the caller injects flags that would break the module.
 
-    def _build_args(self) -> List[str]:
+        ``--follow`` would block the Ansible run indefinitely; it is detected
+        in any spelling (``-f``, ``-rf``, ``--foll``). ``--fo`` is ambiguous
+        with ``--force`` and rejected by journalctl itself.
+        """
+        arg = _selects(self.arguments, "f", "follow", min_prefix=3)
+        if arg is not None:
+            self.module.fail_json(
+                msg=f"Argument {arg!r} (follow) is not allowed in 'arguments': "
+                "it would block the task forever"
+            )
+
+    def _newest_first(self) -> bool:
+        """True if entries are printed newest first (``reverse`` or ``-r``)."""
+        # "--re" is ambiguous (--relinquish-var), "--rev" is unique
+        return self.reverse or _selects(self.arguments, "r", "reverse", 3) is not None
+
+    def _build_args(self) -> list[str]:
         """
         Assemble the ``journalctl`` argument vector from instance state.
 
         :returns: Argument vector suitable for :func:`run_command`.
         """
-        args: List[str] = [self._journalctl]
+        args: list[str] = [self._journalctl]
 
         if self.no_pager:
             args.append("--no-pager")
@@ -395,7 +446,7 @@ class JournalCtl:
         args.extend(self.arguments)
         return args
 
-    def _exec(self, args: List[str]) -> Tuple[int, str, str]:
+    def _exec(self, args: list[str]) -> tuple[int, str, str]:
         """
         Run ``journalctl`` and capture rc/stdout/stderr.
 
@@ -410,7 +461,7 @@ class JournalCtl:
         return rc, out, err
 
     @staticmethod
-    def _quote_cmd(args: List[str]) -> str:
+    def _quote_cmd(args: list[str]) -> str:
         """
         Shell-quote an argument vector for display purposes.
 
@@ -422,39 +473,52 @@ class JournalCtl:
         return " ".join(shlex.quote(a) for a in args)
 
     @staticmethod
-    def _parse_json_entries(out: str) -> List[Dict[str, Any]]:
+    def _parse_json_entries(out: str) -> list[dict[str, Any]]:
         """
-        Parse ``journalctl --output=json`` NDJSON stdout into a list.
+        Parse ``journalctl`` JSON output into a list of entries.
 
-        Lines that fail to parse are skipped rather than aborting the task;
-        this keeps the module robust against stray non-JSON lines from
-        journald edge cases.
+        Works for both ``json`` (one object per line) and ``json-pretty``
+        (objects spanning several lines): objects are decoded one after the
+        other from the whole text. Anything that does not decode (e.g.
+        ``-- No entries --``) is skipped rather than aborting the task.
 
         :param out: Raw stdout from ``journalctl``.
         :returns: List of parsed entries.
         """
-        entries: List[Dict[str, Any]] = []
-        for raw in out.splitlines():
-            line = raw.strip()
-            if not line or not line.startswith("{"):
-                continue
+        decoder = json.JSONDecoder()
+        entries: list[dict[str, Any]] = []
+        pos = 0
+
+        while True:
+            start = out.find("{", pos)
+            if start < 0:
+                break
             try:
-                entries.append(json.loads(line))
-            except (ValueError, TypeError):
+                obj, end = decoder.raw_decode(out, start)
+            except ValueError:
+                pos = start + 1
                 continue
+            if isinstance(obj, dict):
+                entries.append(obj)
+            pos = end
+
         return entries
 
     @staticmethod
-    def _extract_cursor(entries: List[Dict[str, Any]]) -> Optional[str]:
+    def _extract_cursor(
+        entries: list[dict[str, Any]], newest_first: bool = False
+    ) -> str | None:
         """
-        Return the ``__CURSOR`` of the chronologically last entry, if any.
+        Return the ``__CURSOR`` of the chronologically newest entry, if any.
 
-        Walks the list in reverse to honour ``--reverse`` callers cheaply.
+        That is the last entry in normal order and the first one when the
+        output is reversed - the right starting point for ``after_cursor``.
 
         :param entries: List of parsed JSON entries.
+        :param newest_first: True if ``entries`` are ordered newest first.
         :returns: Cursor string or ``None``.
         """
-        for entry in reversed(entries):
+        for entry in entries if newest_first else reversed(entries):
             cursor = entry.get("__CURSOR")
             if isinstance(cursor, str) and cursor:
                 return cursor
@@ -469,7 +533,7 @@ def main() -> None:
     Module entry point. Wires up the argument spec and delegates to
     :class:`JournalCtl`.
     """
-    argument_spec: Dict[str, Any] = dict(
+    argument_spec: dict[str, Any] = dict(
         unit=dict(required=False, type="str"),
         units=dict(required=False, type="list", elements="str"),
         identifier=dict(required=False, type="str"),

@@ -1,0 +1,4 @@
+# File-rendering tests for networkd_profile and networkd_profiles.
+# Everything is written to a temporary directory with validate=false, so
+# neither root nor a running systemd-networkd is required.
+shippable/posix/group1

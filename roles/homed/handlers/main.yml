@@ -1,0 +1,13 @@
+---
+
+- name: restart systemd-homed
+  become: true
+  ansible.builtin.service:
+    name: "{{ systemd_homed_system_service.service }}"
+    state: restarted
+  when:
+    - not running_in_check_mode
+    - systemd_homed_unit_present | default(false)
+    - systemd_homed_system_service.state != 'stopped'
+
+...

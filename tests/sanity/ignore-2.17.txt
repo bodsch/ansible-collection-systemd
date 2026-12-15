@@ -1,0 +1,12 @@
+plugins/modules/journalctl.py validate-modules:missing-gplv3-license  # collection is Apache-2.0 licensed
+plugins/modules/journalctl.py validate-modules:import-before-documentation  # inclusion rule of the Ansible package
+plugins/modules/networkd_profile.py validate-modules:missing-gplv3-license  # collection is Apache-2.0 licensed
+plugins/modules/networkd_profile.py validate-modules:import-before-documentation  # inclusion rule of the Ansible package
+plugins/modules/networkd_profiles.py validate-modules:missing-gplv3-license  # collection is Apache-2.0 licensed
+plugins/modules/networkd_profiles.py validate-modules:import-before-documentation  # inclusion rule of the Ansible package
+plugins/modules/service_info.py validate-modules:missing-gplv3-license  # collection is Apache-2.0 licensed
+plugins/modules/service_info.py validate-modules:import-before-documentation  # inclusion rule of the Ansible package
+plugins/modules/systemd_timer.py validate-modules:missing-gplv3-license  # collection is Apache-2.0 licensed
+plugins/modules/systemd_timer.py validate-modules:import-before-documentation  # inclusion rule of the Ansible package
+plugins/modules/unit_file.py validate-modules:missing-gplv3-license  # collection is Apache-2.0 licensed
+plugins/modules/unit_file.py validate-modules:import-before-documentation  # inclusion rule of the Ansible package

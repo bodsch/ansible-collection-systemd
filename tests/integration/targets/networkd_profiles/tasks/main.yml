@@ -1,0 +1,219 @@
+---
+# Integration tests for bodsch.systemd.networkd_profile and
+# bodsch.systemd.networkd_profiles (hermetic: temporary directory, no reload).
+
+- name: create a temporary working directory
+  ansible.builtin.tempfile:
+    state: directory
+    suffix: networkd
+  register: tmp_dir
+
+- name: test networkd profile modules
+  vars:
+    base_path: "{{ tmp_dir.path }}/network"
+    eth0_config:
+      Match:
+        Name: eth0
+      Network:
+        DHCP: false
+        DNS:
+          - 192.0.2.53
+          - 2001:db8::53
+      Address:
+        - Address: 192.0.2.10/24
+        - Address: 2001:db8::10/64
+  block:
+
+    # --- networkd_profile ----------------------------------------------------
+    - name: single profile (present)
+      bodsch.systemd.networkd_profile:
+        name: eth0
+        profile_type: network
+        description: integration test
+        config: "{{ eth0_config }}"
+        directory: "{{ base_path }}"
+      register: single
+      diff: true
+
+    - name: read back the single profile
+      ansible.builtin.slurp:
+        src: "{{ base_path }}/eth0.network"
+      register: single_content
+
+    - name: stat the profile directory and file
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ base_path }}"
+        - "{{ base_path }}/eth0.network"
+      register: single_stat
+
+    - name: assert the single profile was rendered
+      ansible.builtin.assert:
+        that:
+          - single is changed
+          - single.path == base_path ~ "/eth0.network"
+          - single.diff.before == ""
+          - single.diff.after == content
+          - "'# integration test' in content"
+          - content.count('[Address]') == 2
+          - "'DNS=192.0.2.53\nDNS=2001:db8::53' in content"
+          - "'DHCP=false' in content"
+          - single_stat.results[0].stat.mode == "0755"
+          - single_stat.results[1].stat.mode == "0644"
+      vars:
+        content: "{{ single_content.content | b64decode }}"
+
+    - name: single profile again (idempotent)
+      bodsch.systemd.networkd_profile:
+        name: eth0
+        profile_type: network
+        description: integration test
+        config: "{{ eth0_config }}"
+        directory: "{{ base_path }}"
+      register: single_again
+
+    - name: single profile with a different mode only
+      bodsch.systemd.networkd_profile:
+        name: eth0
+        profile_type: network
+        description: integration test
+        config: "{{ eth0_config }}"
+        directory: "{{ base_path }}"
+        mode: "0600"
+      register: single_mode
+
+    - name: stat the profile after the mode change
+      ansible.builtin.stat:
+        path: "{{ base_path }}/eth0.network"
+      register: single_mode_stat
+
+    - name: assert idempotency and mode reconciliation
+      ansible.builtin.assert:
+        that:
+          - single_again is not changed
+          - single_mode is changed
+          - single_mode_stat.stat.mode == "0600"
+
+    - name: invalid section shape is rejected
+      bodsch.systemd.networkd_profile:
+        name: broken
+        profile_type: network
+        config:
+          Match: eth0
+        directory: "{{ base_path }}"
+      register: broken
+      ignore_errors: true
+
+    - name: assert the invalid section was rejected cleanly
+      ansible.builtin.assert:
+        that:
+          - broken is failed
+          - "'Match' in broken.msg"
+
+    # --- networkd_profiles ---------------------------------------------------
+    - name: batch in check mode
+      bodsch.systemd.networkd_profiles:
+        profiles:
+          netdev:
+            br0:
+              config:
+                NetDev:
+                  Name: br0
+                  Kind: bridge
+        directory: "{{ base_path }}"
+      check_mode: true
+      register: batch_check
+
+    - name: stat the would-be batch file
+      ansible.builtin.stat:
+        path: "{{ base_path }}/br0.netdev"
+      register: batch_check_stat
+
+    - name: assert check mode wrote nothing
+      ansible.builtin.assert:
+        that:
+          - batch_check is changed
+          - not batch_check_stat.stat.exists
+
+    - name: batch with purge (eth0 is not managed here -> purged)
+      bodsch.systemd.networkd_profiles:
+        profiles:
+          netdev:
+            br0:
+              config:
+                NetDev:
+                  Name: br0
+                  Kind: bridge
+          network:
+            br0:
+              config:
+                Match:
+                  Name: br0
+                Network:
+                  DHCP: "yes"
+        directory: "{{ base_path }}"
+        purge: true
+      register: batch
+      diff: true
+
+    - name: list the profile directory
+      ansible.builtin.find:
+        paths: "{{ base_path }}"
+      register: batch_files
+
+    - name: assert the batch result
+      ansible.builtin.assert:
+        that:
+          - batch is changed
+          - batch.purged == [base_path ~ "/eth0.network"]
+          - batch.diff | length == 2
+          - (batch_files.files | map(attribute='path') | map('basename') | sort)
+            == ["br0.netdev", "br0.network"]
+
+    - name: batch again (idempotent)
+      bodsch.systemd.networkd_profiles:
+        profiles:
+          netdev:
+            br0:
+              config:
+                NetDev:
+                  Name: br0
+                  Kind: bridge
+          network:
+            br0:
+              config:
+                Match:
+                  Name: br0
+                Network:
+                  DHCP: "yes"
+        directory: "{{ base_path }}"
+        purge: true
+      register: batch_again
+
+    - name: assert the second batch run did not change anything
+      ansible.builtin.assert:
+        that:
+          - batch_again is not changed
+          - batch_again.purged == []
+
+    - name: remove a profile via state=absent
+      bodsch.systemd.networkd_profiles:
+        profiles:
+          network:
+            br0:
+              state: absent
+        directory: "{{ base_path }}"
+      register: batch_absent
+
+    - name: assert the profile was removed
+      ansible.builtin.assert:
+        that:
+          - batch_absent is changed
+          - batch_absent.profiles[0].changed
+
+  always:
+    - name: clean up the temporary directory
+      ansible.builtin.file:
+        path: "{{ tmp_dir.path }}"
+        state: absent

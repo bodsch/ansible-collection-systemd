@@ -40,6 +40,19 @@
       ansible.builtin.package:
         update_cache: true
 
+    # Debian and Ubuntu ship systemd-homed as a separate package. It is
+    # installed here so the role has a service to disable; where it is not
+    # available, the service tests skip themselves.
+    - name: install systemd-homed (Debian / Ubuntu)
+      become: true
+      ansible.builtin.package:
+        name: systemd-homed
+        state: present
+      register: homed_package
+      failed_when: false
+      when:
+        - ansible_facts.os_family | lower == 'debian'
+
     - name: environment
       ansible.builtin.debug:
         msg:

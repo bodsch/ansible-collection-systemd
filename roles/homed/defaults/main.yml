@@ -1,8 +1,16 @@
 ---
 
+# Service handling - only applied when the systemd-homed unit is installed
+# (Debian and Ubuntu ship it as the separate package "systemd-homed").
+# Keys that are not set fall back to systemd_defaults_homed_system_service.
+# Without an explicit "state", "enabled: false" also stops the service.
+systemd_homed_system_service: {}
+  # service: systemd-homed
+  # enabled: true
+  # state: started
+
 systemd_homed: {}
   # default_storage: ""
   # default_filesystem_type: ""     # btrfs
 
 ...
-

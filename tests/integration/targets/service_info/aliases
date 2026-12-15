@@ -1,0 +1,6 @@
+# Read-only queries against the system service manager via D-Bus.
+#
+# Needs a running systemd (PID 1) and python3-dbus on the target; no root.
+# The target skips itself when either is missing (e.g. in test containers
+# without systemd), so it never fails for environmental reasons.
+shippable/posix/group1

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import subprocess
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 from ansible_collections.bodsch.systemd.plugins.module_utils.helper import (
     bool_to_systemd,
@@ -22,9 +21,9 @@ class SystemdValidator:
     """
     Validator and mapper for systemd [Unit], [Timer] and [Install] sections.
 
-    Can be used inside an Ansible module (with an AnsibleModule instance) as well
-    as from plain Python code. Errors are reported either via module.fail_json()
-    (if available) or by raising ValueError.
+    Requires an AnsibleModule-like object (``log``, ``run_command`` and, for
+    error reporting, ``fail_json``). Errors are reported via
+    ``module.fail_json()``; a ``ValueError`` is raised if that returns.
     """
 
     def __init__(
@@ -62,10 +61,10 @@ class SystemdValidator:
         self.systemd_analyze_cmd = systemd_analyze_cmd
 
     # -------------------------------------------------------------------------
-    # öffentliche Validierungs-/Mapping-Funktionen
+    # public validation / mapping
     # -------------------------------------------------------------------------
 
-    def validate_unit_options(self, options: Dict[str, Any]) -> Dict[str, Any]:
+    def validate_unit_options(self, options: dict[str, Any]) -> dict[str, Any]:
         """
         Validate and normalize options for the [Unit] section.
 
@@ -82,7 +81,7 @@ class SystemdValidator:
         """
         self.module.log(f"SystemdValidator::validate_unit_options(options={options})")
 
-        unit_section: Dict[str, Any] = {}
+        unit_section: dict[str, Any] = {}
 
         unit_map = {
             "description": "Description",
@@ -114,7 +113,7 @@ class SystemdValidator:
             unit_section[sd_key] = value
 
         if self.strict_unit:
-            invalid = [k for k in unit_section.keys() if k not in VALID_UNIT_KEYS]
+            invalid = [k for k in unit_section if k not in VALID_UNIT_KEYS]
             if invalid:
                 self._fail(
                     "Unsupported [Unit] options",
@@ -124,7 +123,7 @@ class SystemdValidator:
 
         return unit_section
 
-    def validate_timer_options(self, options: Dict[str, Any]) -> Dict[str, Any]:
+    def validate_timer_options(self, options: dict[str, Any]) -> dict[str, Any]:
         """
         Validate and normalize options for the [Timer] section.
 
@@ -145,9 +144,9 @@ class SystemdValidator:
         """
         self.module.log(f"SystemdValidator::validate_timer_options(options={options})")
 
-        timer_section: Dict[str, Any] = {}
+        timer_section: dict[str, Any] = {}
 
-        # Komfort-Optionen aus options mappen
+        # convenience (snake_case) option names
         option_map = {
             "persistent": "Persistent",
             "randomized_delay_sec": "RandomizedDelaySec",
@@ -198,7 +197,7 @@ class SystemdValidator:
             timer_section[sd_key] = value
 
         if self.strict_timer:
-            invalid = [k for k in timer_section.keys() if k not in VALID_TIMER_KEYS]
+            invalid = [k for k in timer_section if k not in VALID_TIMER_KEYS]
             if invalid:
                 self._fail(
                     "Unsupported [Timer] options",
@@ -208,7 +207,7 @@ class SystemdValidator:
 
         return timer_section
 
-    def validate_install_options(self, options: Dict[str, Any]) -> Dict[str, Any]:
+    def validate_install_options(self, options: dict[str, Any]) -> dict[str, Any]:
         """
         Validate and normalize options for the [Install] section.
 
@@ -226,7 +225,7 @@ class SystemdValidator:
             f"SystemdValidator::validate_install_options(options={options})"
         )
 
-        install_section: Dict[str, Any] = {}
+        install_section: dict[str, Any] = {}
 
         install_map = {
             "wanted_by": "WantedBy",
@@ -252,7 +251,7 @@ class SystemdValidator:
             install_section[sd_key] = value
 
         if self.strict_install:
-            invalid = [k for k in install_section.keys() if k not in VALID_INSTALL_KEYS]
+            invalid = [k for k in install_section if k not in VALID_INSTALL_KEYS]
             if invalid:
                 self._fail(
                     "Unsupported [Install] options",
@@ -262,12 +261,12 @@ class SystemdValidator:
 
         return install_section
 
-    def validate_timespan(self, value: Any, param_name: str) -> Tuple[bool, str]:
+    def validate_timespan(self, value: Any, param_name: str) -> tuple[bool, str]:
         """
         Validate a systemd timespan value.
 
         Accepted forms:
-          * int -> seconds (normalized to "<value>s")
+          * int -> seconds (normalized to "<value>s"); booleans are rejected
           * str -> passed through and, optionally, validated via systemd-analyze
 
         If validate_timespans is False, only a minimal check (non-empty string)
@@ -287,6 +286,12 @@ class SystemdValidator:
 
         if value is None:
             msg = f"{param_name} must not be None"
+            self.module.log(msg)
+            return (False, msg)
+
+        # bool is a subclass of int - True would otherwise become "Trues"
+        if isinstance(value, bool):
+            msg = f"{param_name} must be a timespan, got a boolean ({value})"
             self.module.log(msg)
             return (False, msg)
 
@@ -337,23 +342,14 @@ class SystemdValidator:
             self.module.fail_json(msg=msg, **kwargs)
         raise ValueError(f"{msg}: {kwargs}")
 
-    def _run_command(self, args: List[str]) -> Tuple[int, str, str]:
+    def _run_command(self, args: list[str]) -> tuple[int, str, str]:
         """
-        Execute an external command.
-
-        Behavior:
-          * with an AnsibleModule: use module.run_command()
-          * otherwise: use subprocess.run()
+        Execute an external command via ``module.run_command()``.
 
         Returns:
             (returncode, stdout, stderr)
         """
         self.module.log(f"SystemdValidator::_run_command(args={args})")
 
-        if self.module is not None and hasattr(self.module, "run_command"):
-            rc, out, err = self.module.run_command(args, check_rc=False)
-            return rc, out, err
-
-        cp = subprocess.run(args, capture_output=True, text=True)
-
-        return cp.returncode, cp.stdout, cp.stderr
+        rc, out, err = self.module.run_command(args, check_rc=False)
+        return rc, out or "", err or ""

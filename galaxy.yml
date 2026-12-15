@@ -3,14 +3,14 @@
 namespace: bodsch
 name: systemd
 
-version: 1.7.0
+version: 2.0.0
 
 readme: README.md
 
 authors:
   - Bodo Schulz <bodo@boone-schulz.de>
 
-description: A collection of Ansible roles to manage systemd configurations.
+description: Ansible roles and modules to manage systemd on Debian 12+ and Ubuntu 22.04+.
 
 license:
   - Apache-2.0
@@ -21,9 +21,11 @@ tags:
   - linux
   - systemd
   - system
+  - debian
+  - ubuntu
 
 dependencies:
-  bodsch.core: ">=2.13.5"
+  bodsch.core: ">=2.14"
 
 repository: https://github.com/bodsch/ansible-collection-systemd
 documentation: https://github.com/bodsch/ansible-collection-systemd/README.md
@@ -31,12 +33,19 @@ homepage: https://github.com/bodsch/ansible-collection-systemd
 issues: https://github.com/bodsch/ansible-collection-systemd/issues
 
 build_ignore:
-  - "galaxy.yml"
   - "*.pyc"
   - "*.retry"
+  - "*/molecule"
   - ".ansible-lint"
+  - ".config"
   - ".editorconfig"
   - ".flake8"
+  - ".git"
+  - ".github"
   - ".gitignore"
   - ".yamllint"
-  - ".github"
+  - "Makefile"
+  - "galaxy.yml"
+  - "hooks"
+  - "test-requirements.txt"
+  - "tox.ini"
