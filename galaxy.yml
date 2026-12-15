@@ -3,7 +3,7 @@
 namespace: bodsch
 name: systemd
 
-version: 1.7.0
+version: 2.0.0
 
 readme: README.md
 
@@ -33,12 +33,19 @@ homepage: https://github.com/bodsch/ansible-collection-systemd
 issues: https://github.com/bodsch/ansible-collection-systemd/issues
 
 build_ignore:
-  - "galaxy.yml"
   - "*.pyc"
   - "*.retry"
+  - "*/molecule"
   - ".ansible-lint"
+  - ".config"
   - ".editorconfig"
   - ".flake8"
+  - ".git"
+  - ".github"
   - ".gitignore"
   - ".yamllint"
-  - ".github"
+  - "Makefile"
+  - "galaxy.yml"
+  - "hooks"
+  - "test-requirements.txt"
+  - "tox.ini"
