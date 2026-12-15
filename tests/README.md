@@ -37,8 +37,18 @@ missing.
 
 | Workflow | Runs |
 | :---- | :---- |
-| `.github/workflows/plugins.yml` | all unit tests (Python 3.10 / ansible-core 2.17, 3.11 / 2.18, 3.12 and 3.13 / latest, with `dbus-python`) and all integration targets (Python 3.12 and 3.13) |
+| `.github/workflows/plugins.yml` | `ansible-test sanity` for `plugins/`, all unit tests (Python 3.10 / ansible-core 2.17, 3.11 / 2.18, 3.12 and 3.13 / latest, with `dbus-python`) and all integration targets (Python 3.12 and 3.13) |
 | `.github/workflows/<role>.yml` | molecule scenarios of the respective role |
+
+### Sanity ignores
+
+`tests/sanity/ignore-<ansible-core version>.txt` exempts two
+`validate-modules` rules that only apply to collections shipped with the
+Ansible community package (`missing-gplv3-license` - this collection is
+Apache-2.0 licensed - and `import-before-documentation`). ansible-test only
+reads the file for the running ansible-core version: when a new ansible-core
+release becomes "latest" in CI, copy the newest file to
+`ignore-<new version>.txt`.
 
 ## Running with `ansible-test` (official)
 

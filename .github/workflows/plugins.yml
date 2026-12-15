@@ -2,7 +2,8 @@
 
 name: plugins
 
-# Unit tests for all modules / module_utils and all integration targets.
+# Sanity and unit tests for all modules / module_utils and all integration
+# targets.
 
 on:
   workflow_dispatch:
@@ -37,6 +38,56 @@ env:
   ANSIBLE_FORCE_COLOR: '1'
 
 jobs:
+  sanity:
+    name: "sanity / python ${{ matrix.python_version }} / ansible-core ${{ matrix.ansible_core }}"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # every ansible-core version needs a tests/sanity/ignore-<version>.txt
+        include:
+          - python_version: "3.10"
+            ansible_core: "2.17"
+          - python_version: "3.11"
+            ansible_core: "2.18"
+          - python_version: "3.13"
+            ansible_core: "latest"
+
+    steps:
+      - name: check out the codebase into a collection layout
+        uses: actions/checkout@v7.0.1
+        with:
+          path: ansible_collections/bodsch/systemd
+
+      - name: 🐍 set up python
+        uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "${{ matrix.python_version }}"
+
+      - name: install ansible-core
+        run: |
+          python -m pip install --upgrade pip
+          if [ "${{ matrix.ansible_core }}" = "latest" ]; then
+            python -m pip install ansible-core
+          else
+            python -m pip install "ansible-core~=${{ matrix.ansible_core }}.0"
+          fi
+
+      - name: install collection dependencies
+        run: ansible-galaxy collection install --collections-path "${{ github.workspace }}" 'bodsch.core:>=2.14'
+
+      # roles/ and hooks/ are not covered (molecule test helpers, scripts)
+      - name: ansible-test sanity (plugins/)
+        working-directory: ansible_collections/bodsch/systemd
+        run: |
+          ansible-test sanity \
+            --local \
+            --requirements \
+            --python "${{ matrix.python_version }}" \
+            --skip-test pslint \
+            --skip-test shellcheck \
+            plugins/
+
   units:
     name: "units / python ${{ matrix.python_version }} / ansible-core ${{ matrix.ansible_core }}"
     runs-on: ubuntu-24.04
