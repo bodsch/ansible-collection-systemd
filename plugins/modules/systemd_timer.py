@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python
 
 # (c) 2025, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -11,6 +11,7 @@ from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.bodsch.systemd.plugins.module_utils.helper import (
+    bool_to_systemd,
     normalize_weekday_token,
     timer_component,
 )
@@ -128,7 +129,11 @@ options:
         type: raw
       weekday:
         description:
-          - Weekday(s), for example C(Mon), C(Mon,Fri) or numeric C(1..7).
+          - Weekday(s) as a string or a list, for example C(Mon), C(monday),
+            C(Mon,Fri), a range like C(Mon..Fri) or ISO numbers C(1)-C(7)
+            (1 = Monday, 0 is also accepted as Sunday).
+          - Everything is converted to systemd weekday names, since systemd
+            does not accept numeric weekdays.
         type: raw
       hour:
         description:
@@ -401,16 +406,19 @@ class SystemdTimer:
         Returns:
             A tuple of (SystemdClient, SystemdError, UnitNotFoundError).
         """
-        try:
-            from ansible_collections.bodsch.systemd.plugins.module_utils.systemd import (
-                SystemdClient,
-                SystemdError,
-                UnitNotFoundError,
-            )
-        except ImportError as e:
+        from ansible_collections.bodsch.systemd.plugins.module_utils.systemd import (
+            DBUS_IMPORT_ERROR,
+            HAS_DBUS,
+            SystemdClient,
+            SystemdError,
+            UnitNotFoundError,
+        )
+
+        if not HAS_DBUS:
             self.module.fail_json(
                 msg="The python3-dbus library is required to manage system units "
-                f"via D-Bus (enabled / daemon_reload with scope=system): {e}"
+                f"via D-Bus (enabled / daemon_reload with scope=system): "
+                f"{DBUS_IMPORT_ERROR}"
             )
 
         return SystemdClient, SystemdError, UnitNotFoundError
@@ -464,7 +472,7 @@ class SystemdTimer:
                 )
             return
 
-        systemd_client_cls, systemd_error, _ = self._load_systemd()
+        systemd_client_cls, systemd_error, _not_found = self._load_systemd()
         client = self._system_client(systemd_client_cls)
         try:
             client.daemon_reload()
@@ -519,7 +527,7 @@ class SystemdTimer:
             rc, out, err = self._systemctl([action, unit])
             return None if rc == 0 else (err or out).strip()
 
-        systemd_client_cls, systemd_error, _ = self._load_systemd()
+        systemd_client_cls, systemd_error, _not_found = self._load_systemd()
         client = self._system_client(systemd_client_cls)
         try:
             if enable:
@@ -781,7 +789,8 @@ class SystemdTimer:
         Render one ``[Section]`` in systemd unit format.
 
         ``None`` values are skipped; list/tuple/set values produce one line
-        per element (e.g. multiple ``OnCalendar=`` entries).
+        per element (e.g. multiple ``OnCalendar=`` entries). Booleans are
+        written as ``true``/``false`` in every section.
 
         Args:
             name: Section name without brackets.
@@ -799,9 +808,9 @@ class SystemdTimer:
             # multiple values -> multiple lines
             if isinstance(value, (list, tuple, set)):
                 for v in value:
-                    lines.append(f"{key} = {v}")
+                    lines.append(f"{key} = {bool_to_systemd(v)}")
             else:
-                lines.append(f"{key} = {value}")
+                lines.append(f"{key} = {bool_to_systemd(value)}")
 
         return "\n".join(lines)
 

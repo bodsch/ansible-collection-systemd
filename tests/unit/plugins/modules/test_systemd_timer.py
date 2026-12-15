@@ -212,3 +212,15 @@ def test_run_absent_removes_file_and_reloads(timer_env):
 
     assert result["changed"] and reloads == 1
     assert not os.path.exists(path)
+
+
+def test_run_renders_booleans_lower_case_in_every_section(timer_env):
+    path, run = timer_env
+
+    run(unit={"Description": "probe", "RefuseManualStart": True}, install={"WantedBy": "timers.target", "Also": False})
+
+    with open(path) as fh:
+        content = fh.read()
+    assert "RefuseManualStart = true" in content
+    assert "Also = false" in content
+    assert "True" not in content and "False" not in content

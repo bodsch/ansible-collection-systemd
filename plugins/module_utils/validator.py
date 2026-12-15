@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 from typing import Any
 
 from ansible_collections.bodsch.systemd.plugins.module_utils.helper import (
@@ -22,9 +21,9 @@ class SystemdValidator:
     """
     Validator and mapper for systemd [Unit], [Timer] and [Install] sections.
 
-    Can be used inside an Ansible module (with an AnsibleModule instance) as well
-    as from plain Python code. Errors are reported either via module.fail_json()
-    (if available) or by raising ValueError.
+    Requires an AnsibleModule-like object (``log``, ``run_command`` and, for
+    error reporting, ``fail_json``). Errors are reported via
+    ``module.fail_json()``; a ``ValueError`` is raised if that returns.
     """
 
     def __init__(
@@ -62,7 +61,7 @@ class SystemdValidator:
         self.systemd_analyze_cmd = systemd_analyze_cmd
 
     # -------------------------------------------------------------------------
-    # öffentliche Validierungs-/Mapping-Funktionen
+    # public validation / mapping
     # -------------------------------------------------------------------------
 
     def validate_unit_options(self, options: dict[str, Any]) -> dict[str, Any]:
@@ -147,7 +146,7 @@ class SystemdValidator:
 
         timer_section: dict[str, Any] = {}
 
-        # Komfort-Optionen aus options mappen
+        # convenience (snake_case) option names
         option_map = {
             "persistent": "Persistent",
             "randomized_delay_sec": "RandomizedDelaySec",
@@ -267,7 +266,7 @@ class SystemdValidator:
         Validate a systemd timespan value.
 
         Accepted forms:
-          * int -> seconds (normalized to "<value>s")
+          * int -> seconds (normalized to "<value>s"); booleans are rejected
           * str -> passed through and, optionally, validated via systemd-analyze
 
         If validate_timespans is False, only a minimal check (non-empty string)
@@ -287,6 +286,12 @@ class SystemdValidator:
 
         if value is None:
             msg = f"{param_name} must not be None"
+            self.module.log(msg)
+            return (False, msg)
+
+        # bool is a subclass of int - True would otherwise become "Trues"
+        if isinstance(value, bool):
+            msg = f"{param_name} must be a timespan, got a boolean ({value})"
             self.module.log(msg)
             return (False, msg)
 
@@ -339,21 +344,12 @@ class SystemdValidator:
 
     def _run_command(self, args: list[str]) -> tuple[int, str, str]:
         """
-        Execute an external command.
-
-        Behavior:
-          * with an AnsibleModule: use module.run_command()
-          * otherwise: use subprocess.run()
+        Execute an external command via ``module.run_command()``.
 
         Returns:
             (returncode, stdout, stderr)
         """
         self.module.log(f"SystemdValidator::_run_command(args={args})")
 
-        if self.module is not None and hasattr(self.module, "run_command"):
-            rc, out, err = self.module.run_command(args, check_rc=False)
-            return rc, out, err
-
-        cp = subprocess.run(args, capture_output=True, text=True)
-
-        return cp.returncode, cp.stdout, cp.stderr
+        rc, out, err = self.module.run_command(args, check_rc=False)
+        return rc, out or "", err or ""

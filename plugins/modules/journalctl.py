@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python
 
 # (c) 2020-2026, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -134,8 +134,10 @@ options:
   arguments:
     description:
       - Extra CLI arguments appended verbatim to the ``journalctl`` call.
-      - ``--follow``/``-f`` is rejected because it would block the Ansible
-        task forever.
+      - C(--follow)/C(-f) is rejected in any spelling (also combined short
+        options like C(-rf) or abbreviations like C(--foll)) because it
+        would block the Ansible task forever.
+      - C(-r)/C(--reverse) given here is honoured when determining C(cursor).
     type: list
     elements: str
     default: []
@@ -187,7 +189,7 @@ stdout:
   type: str
   returned: always
 stdout_lines:
-  description: ``stdout`` split on newlines.
+  description: C(stdout) split on newlines.
   type: list
   elements: str
   returned: always
@@ -204,8 +206,8 @@ entries:
   returned: when output is JSON
 cursor:
   description:
-    - Cursor of the last returned journal entry, suitable for chaining
-      subsequent calls via ``after_cursor``.
+    - Cursor of the newest returned journal entry (also with C(reverse)),
+      suitable for chaining subsequent calls via C(after_cursor).
     - Only populated when ``output`` is ``json`` or ``json-pretty``.
   type: str
   returned: when output is JSON and at least one entry was found
@@ -217,8 +219,49 @@ changed:
 
 # ---------------------------------------------------------------------------------------
 
-_FORBIDDEN_EXTRA_ARGS: tuple[str, ...] = ("-f", "--follow")
 _JSON_FORMATS: tuple[str, ...] = ("json", "json-pretty")
+
+# Short options of journalctl that take a value (systemd 262: -b -c -D -F -g
+# -i -M -n -o -p -S -T -t -u -U). In a cluster like "-rf" every character is
+# a flag up to the first of these; the rest is its value ("-uf" = unit "f").
+_SHORT_OPTS_WITH_VALUE = frozenset("bcDFgiMnopSTtuU")
+
+
+def _short_flags(arg: str) -> set[str]:
+    """
+    Return the flag characters of a short option cluster.
+
+    ``"-rf"`` -> ``{"r", "f"}``, ``"-uf"`` -> ``{"u"}`` (``f`` is the value
+    of ``-u``), long options and plain values -> empty set.
+    """
+    if not arg.startswith("-") or arg.startswith("--") or arg == "-":
+        return set()
+
+    flags: set[str] = set()
+    for char in arg[1:]:
+        flags.add(char)
+        if char in _SHORT_OPTS_WITH_VALUE:
+            break
+    return flags
+
+
+def _is_long_option(arg: str, option: str, min_prefix: int) -> bool:
+    """
+    True if ``arg`` selects the long ``option``, including unambiguous
+    abbreviations (getopt accepts e.g. ``--foll`` for ``--follow``).
+    """
+    if not arg.startswith("--"):
+        return False
+    name = arg[2:].split("=", 1)[0]
+    return len(name) >= min_prefix and option.startswith(name)
+
+
+def _selects(arguments: list[str], short: str, long: str, min_prefix: int) -> str | None:
+    """Return the first argument that selects ``-short``/``--long``, if any."""
+    for arg in arguments:
+        if short in _short_flags(arg) or _is_long_option(arg, long, min_prefix):
+            return arg
+    return None
 
 
 class JournalCtl:
@@ -290,7 +333,7 @@ class JournalCtl:
         if self.output in _JSON_FORMATS:
             entries = self._parse_json_entries(out)
             result["entries"] = entries
-            last_cursor = self._extract_cursor(entries)
+            last_cursor = self._extract_cursor(entries, self._newest_first())
             if last_cursor:
                 result["cursor"] = last_cursor
 
@@ -335,14 +378,23 @@ class JournalCtl:
 
     def _reject_forbidden_args(self) -> None:
         """
-        Fail fast if the caller injects flags that would break the module
-        (``--follow`` would block the Ansible run indefinitely).
+        Fail fast if the caller injects flags that would break the module.
+
+        ``--follow`` would block the Ansible run indefinitely; it is detected
+        in any spelling (``-f``, ``-rf``, ``--foll``). ``--fo`` is ambiguous
+        with ``--force`` and rejected by journalctl itself.
         """
-        for arg in self.arguments:
-            if arg in _FORBIDDEN_EXTRA_ARGS:
-                self.module.fail_json(
-                    msg=f"Argument {arg!r} is not allowed in 'arguments'"
-                )
+        arg = _selects(self.arguments, "f", "follow", min_prefix=3)
+        if arg is not None:
+            self.module.fail_json(
+                msg=f"Argument {arg!r} (follow) is not allowed in 'arguments': "
+                "it would block the task forever"
+            )
+
+    def _newest_first(self) -> bool:
+        """True if entries are printed newest first (``reverse`` or ``-r``)."""
+        # "--re" is ambiguous (--relinquish-var), "--rev" is unique
+        return self.reverse or _selects(self.arguments, "r", "reverse", 3) is not None
 
     def _build_args(self) -> list[str]:
         """
@@ -423,37 +475,50 @@ class JournalCtl:
     @staticmethod
     def _parse_json_entries(out: str) -> list[dict[str, Any]]:
         """
-        Parse ``journalctl --output=json`` NDJSON stdout into a list.
+        Parse ``journalctl`` JSON output into a list of entries.
 
-        Lines that fail to parse are skipped rather than aborting the task;
-        this keeps the module robust against stray non-JSON lines from
-        journald edge cases.
+        Works for both ``json`` (one object per line) and ``json-pretty``
+        (objects spanning several lines): objects are decoded one after the
+        other from the whole text. Anything that does not decode (e.g.
+        ``-- No entries --``) is skipped rather than aborting the task.
 
         :param out: Raw stdout from ``journalctl``.
         :returns: List of parsed entries.
         """
+        decoder = json.JSONDecoder()
         entries: list[dict[str, Any]] = []
-        for raw in out.splitlines():
-            line = raw.strip()
-            if not line or not line.startswith("{"):
-                continue
+        pos = 0
+
+        while True:
+            start = out.find("{", pos)
+            if start < 0:
+                break
             try:
-                entries.append(json.loads(line))
-            except (ValueError, TypeError):
+                obj, end = decoder.raw_decode(out, start)
+            except ValueError:
+                pos = start + 1
                 continue
+            if isinstance(obj, dict):
+                entries.append(obj)
+            pos = end
+
         return entries
 
     @staticmethod
-    def _extract_cursor(entries: list[dict[str, Any]]) -> str | None:
+    def _extract_cursor(
+        entries: list[dict[str, Any]], newest_first: bool = False
+    ) -> str | None:
         """
-        Return the ``__CURSOR`` of the chronologically last entry, if any.
+        Return the ``__CURSOR`` of the chronologically newest entry, if any.
 
-        Walks the list in reverse to honour ``--reverse`` callers cheaply.
+        That is the last entry in normal order and the first one when the
+        output is reversed - the right starting point for ``after_cursor``.
 
         :param entries: List of parsed JSON entries.
+        :param newest_first: True if ``entries`` are ordered newest first.
         :returns: Cursor string or ``None``.
         """
-        for entry in reversed(entries):
+        for entry in entries if newest_first else reversed(entries):
             cursor = entry.get("__CURSOR")
             if isinstance(cursor, str) and cursor:
                 return cursor

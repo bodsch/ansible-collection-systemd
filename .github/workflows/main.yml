@@ -3,16 +3,7 @@ name: CI
 
 on:
   workflow_dispatch:
-    inputs:
-      logLevel:
-        description: 'Log level'
-        required: true
-        default: 'warning'
-        type: choice
-        options:
-          - info
-          - warning
-          - debug
+
   push:
     branches:
       - 'main'
@@ -34,15 +25,15 @@ on:
       - "!README.md"
       - '!roles/*/*.md'
 
+concurrency:
+  group: ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 env:
   COLLECTION_NAMESPACE: bodsch
   COLLECTION_NAME: systemd
   PY_COLORS: '1'
   ANSIBLE_FORCE_COLOR: '1'
-
-defaults:
-  run:
-    working-directory: 'ansible-collection-systemd'
 
 jobs:
   arch:
@@ -54,7 +45,7 @@ jobs:
         image:
           - archlinux:latest
         ansible:
-          - '9.5'
+          - '13.0'
         python:
           - "3.12"
           - "3.13"
@@ -63,15 +54,14 @@ jobs:
 
     steps:
       - name: check out the codebase.
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@v7.0.1
         with:
-          path: 'ansible-collection-systemd'
           ref: ${{ github.event.workflow_run.head_branch }}
 
       - name: 🐍 set up python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v7.0.0
         with:
-          python-version: "${{ matrix.python }}"
+          python-version: "${{ matrix.python_version }}"
 
       - name: install dependencies
         run: |

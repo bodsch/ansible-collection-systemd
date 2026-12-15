@@ -10,7 +10,7 @@ readme: README.md
 authors:
   - Bodo Schulz <bodo@boone-schulz.de>
 
-description: A collection of Ansible roles to manage systemd configurations.
+description: Ansible roles and modules to manage systemd on Debian 12+ and Ubuntu 22.04+.
 
 license:
   - Apache-2.0
@@ -21,6 +21,8 @@ tags:
   - linux
   - systemd
   - system
+  - debian
+  - ubuntu
 
 dependencies:
   bodsch.core: ">=2.14"

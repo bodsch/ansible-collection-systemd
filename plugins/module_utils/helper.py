@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import Any
 
 from ansible_collections.bodsch.systemd.plugins.module_utils.static import (
@@ -41,30 +43,6 @@ def bool_to_systemd(value: Any) -> str:
     """
     if isinstance(value, bool):
         return "true" if value else "false"
-
-    return str(value)
-
-
-def normalize_list_or_scalar(
-    value: Any, default: str | None = None
-) -> str | None:
-    """
-    Normalize a scalar or iterable value into a comma-separated string.
-
-    Args:
-        value: None, a scalar or an iterable (list/tuple/set) of scalars.
-        default: Value to return if the input is None.
-
-    Returns:
-        default if value is None, otherwise a string representation:
-        - iterables are joined with commas
-        - scalars are converted via str(value)
-    """
-    if value is None:
-        return default
-
-    if isinstance(value, (list, tuple, set)):
-        return ",".join(str(v) for v in value)
 
     return str(value)
 
@@ -126,60 +104,79 @@ def timer_component(
     return str(value)
 
 
-def normalize_weekday_token(token: str, module: Any = None) -> str:
+# ISO 8601 weekday numbers (1 = Monday); 0 is accepted as Sunday as well.
+# systemd itself only understands weekday names, so numbers are translated.
+_NUMERIC_WEEKDAYS = {
+    "0": "Sun",
+    "1": "Mon",
+    "2": "Tue",
+    "3": "Wed",
+    "4": "Thu",
+    "5": "Fri",
+    "6": "Sat",
+    "7": "Sun",
+}
+
+
+def normalize_weekday_token(token: Any, module: Any = None) -> str:
     """
-    Normalize a weekday token for use in systemd calendar expressions.
+    Normalize a weekday specification for use in systemd calendar expressions.
 
-    Accepted forms:
-      * official tokens: "Mon" .. "Sun"
-      * digits: "0" .. "7" (systemd accepts 0/7 = Sunday)
-      * configured aliases (for example "monday" -> "Mon")
+    systemd only accepts English weekday names (``Mon`` .. ``Sun``, also
+    long or lower-case forms), ranges (``Mon..Fri``) and comma separated
+    lists (``Mon,Fri``) - verified with ``systemd-analyze calendar``.
+    Numeric weekdays are rejected by systemd and therefore translated here.
 
-    On invalid input, either module.fail_json is called (if provided) or
-    a ValueError is raised.
+    Accepted forms (each element of a list/range):
+      * official tokens: ``"Mon"`` .. ``"Sun"``
+      * aliases, case-insensitive: ``"monday"``, ``"THU"``, ...
+      * ISO numbers ``1`` .. ``7`` (1 = Monday) and ``0`` (Sunday)
+      * ranges ``"Mon..Fri"`` / ``"1..5"`` and lists ``"Mon,Fri"``
 
     Args:
-        token: Weekday token as provided by the caller.
+        token: Weekday specification as provided by the caller.
         module: Optional AnsibleModule-like object used to report errors via
-                module.fail_json(msg=..., value=token).
+                ``module.fail_json(msg=..., value=token)``.
 
     Returns:
-        A normalized weekday token suitable for systemd (e.g. "Mon", "Tue").
+        The specification with every weekday written as a systemd name,
+        e.g. ``"Mon..Fri"`` or ``"Mon,Wed"``.
 
     Raises:
-        ValueError: If the token cannot be normalized to a valid weekday.
+        ValueError: If the specification is invalid (after ``fail_json``,
+            if a module was given).
     """
-    raw = str(token).strip()
-    if not raw:
-        msg = "weekday token must not be empty"
+
+    def fail(msg: str) -> None:
         if module is not None and hasattr(module, "fail_json"):
             module.fail_json(msg=msg, value=token)
         raise ValueError(msg)
 
-    # numeric weekday (systemd: 1..7, 0/7 = Sunday)
-    if raw.isdigit():
-        n = int(raw)
-        if 0 <= n <= 7:
+    def single(raw: str) -> str:
+        raw = raw.strip()
+        if not raw:
+            fail(f"invalid weekday specification {token!r}: empty weekday")
+        if raw in VALID_WEEKDAY_TOKENS:
             return raw
-        msg = f"invalid numeric weekday '{raw}', expected 0..7"
-        if module is not None and hasattr(module, "fail_json"):
-            module.fail_json(msg=msg, value=token)
-        raise ValueError(msg)
+        if raw in _NUMERIC_WEEKDAYS:
+            return _NUMERIC_WEEKDAYS[raw]
+        if raw.lower() in WEEKDAY_ALIASES:
+            return WEEKDAY_ALIASES[raw.lower()]
+        fail(
+            f"unsupported weekday value '{raw}', expected one of "
+            f"{sorted(VALID_WEEKDAY_TOKENS)}, 0..7 or a range like Mon..Fri"
+        )
+        return raw  # unreachable
 
-    # official token directly allowed
-    if raw in VALID_WEEKDAY_TOKENS:
-        return raw
+    spec = str(token).strip()
+    if not spec:
+        fail("weekday token must not be empty")
 
-    # alias mapping (case-insensitive)
-    lower = raw.lower()
-    if lower in WEEKDAY_ALIASES:
-        return WEEKDAY_ALIASES[lower]
+    parts: list[str] = []
+    for element in spec.split(","):
+        bounds = element.split("..")
+        if len(bounds) > 2:
+            fail(f"invalid weekday range '{element.strip()}'")
+        parts.append("..".join(single(bound) for bound in bounds))
 
-    msg = (
-        f"unsupported weekday value '{raw}', "
-        f"expected one of {sorted(VALID_WEEKDAY_TOKENS)} or 1..7"
-    )
-    if module is not None and hasattr(module, "fail_json"):
-        module.fail_json(msg=msg, value=token)
-
-    raise ValueError(msg)
+    return ",".join(parts)

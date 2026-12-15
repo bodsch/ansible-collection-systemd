@@ -1,5 +1,3 @@
-#!/usr/bin/python3
-
 # (c) 2020-2026, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
 # SPDX-License-Identifier: Apache-2.0
@@ -81,13 +79,18 @@ class NetworkdValidator:
         """
         Capture the current journald cursor as a reference point.
 
+        The cursor is taken from the whole journal, not from
+        ``systemd-networkd.service``: if that unit has not logged anything
+        yet, there would be no cursor and :meth:`collect_journal` would fall
+        back to old entries - possibly with errors from earlier runs. A
+        cursor is just a position, so ``--unit ... --after-cursor`` still
+        returns networkd entries only.
+
         :returns: Cursor string or ``None`` if it could not be obtained.
         """
         rc, out, _err = self.module.run_command(
             [
                 self._journalctl,
-                "--unit",
-                "systemd-networkd.service",
                 "--no-pager",
                 "--lines",
                 "1",
@@ -196,7 +199,7 @@ class NetworkdValidator:
         :param fallback_lines: Number of recent lines to fetch when no cursor.
         :returns: List of journal lines (raw, unfiltered).
         """
-        for _ in range(self.journal_retries):
+        for _attempt in range(self.journal_retries):
             lines = self._fetch_journal(cursor, fallback_lines)
             if lines:
                 return lines

@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python
 
 # (c) 2020-2023, Bodo Schulz <bodo@boone-schulz.de>
 # Apache-2.0 (see LICENSE or https://opensource.org/license/apache-2-0)
@@ -27,8 +27,8 @@ short_description: Creates a systemd unit file.
 version_added: 1.2.0
 
 description:
-  - Creates a systemd unit file.
-  - The `service`, `timer` and `socket` types are supported.
+  - Creates, updates or removes a systemd unit file and its drop-ins.
+  - The C(service), C(timer) and C(socket) types are supported.
 
 options:
   scope:
@@ -66,20 +66,21 @@ options:
   unit_type:
     description:
       - The unit type to be created.
-      - The (C(service), C(timer) and C(socket)) types are supported.
-      - Default is C(service).
     type: str
     choices: [ service, timer, socket ]
+    default: service
   name:
     description:
-      - The name of the unit file.
+      - The name of the unit file (without the unit type suffix).
     type: str
+    required: true
   state:
     description:
-      - Whether to install (C(present) or remove (C(absent) a unit file.
-      - Default is C(present).
+      - Whether to install (C(present)) or remove (C(absent)) the unit file.
+      - With C(absent), only drop-ins marked with C(state=absent) are removed.
     type: str
     choices: [ absent, present ]
+    default: present
   overwrite:
     description:
       - Whether an existing unit file or drop-in may be replaced.
@@ -89,12 +90,18 @@ options:
     default: true
   drop_ins:
     description:
-      - A list of possible systemd drop-ins.
-      - The structure corresponds exactly to that of a normal unit file.
+      - A list of systemd drop-ins, written to C(<name>.<unit_type>.d/<drop-in name>.conf).
+      - Each entry needs a C(name) and may carry C(state) (C(present)/C(absent));
+        the other keys follow the structure of a normal unit file.
     type: list
+    elements: dict
+    default: []
   unit_file:
-    description: The content of a systemd unit file.
+    description:
+      - The content of the unit file; keys are section names (C(Unit),
+        C(Service), ...), values the options of that section.
     type: dict
+    default: {}
 
 """
 
@@ -213,11 +220,13 @@ EXAMPLES = """
 
 RETURN = """
 changed:
+  description: Whether a unit file or drop-in was created, changed or removed.
   type: bool
-  description: Status of the action
+  returned: always
 msg:
-  type: str
   description: Readable edition of what has been done.
+  type: str
+  returned: when at least one file was processed
 """
 
 # --------------------------------------------------------------------------------------------------
@@ -517,7 +526,9 @@ class SystemdUnitFile:
             otherwise from the last processed one, and omitted if neither
             provides one.
         """
-        _, has_changed, has_failed, _, changed, _ = results(self.module, result_state)
+        _has_state, has_changed, has_failed, _state, changed, _failed = results(
+            self.module, result_state
+        )
 
         result: dict[str, Any] = dict(changed=has_changed, failed=has_failed)
 
@@ -575,8 +586,8 @@ def main() -> None:
             type="str",
         ),
         overwrite=dict(required=False, default=True, type="bool"),
-        drop_ins=dict(required=False, default=[], type=list),
-        unit_file=dict(required=False, default={}, type=dict),
+        drop_ins=dict(required=False, default=[], type="list", elements="dict"),
+        unit_file=dict(required=False, default={}, type="dict"),
         scope=dict(type="str", default="system", choices=["system", "user"]),
         user=dict(type="str", required=False, default=None),
         path=dict(type="str", default=None),
