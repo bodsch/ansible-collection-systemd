@@ -1,12 +1,11 @@
 ---
 
-alertmanager_route:
-  group_by:
-    - 'alertname'
-    - 'service'
-  group_wait: 30s
-  group_interval: 5m
-  repeat_interval: 4h
-  default_receiver: blackhole
+systemd_resolved:
+  dns_stub_listener: false
+
+# a host with its own resolver: only "enabled" is set, the role has to derive
+# state=stopped from it
+systemd_resolved_system_service:
+  enabled: false
 
 ...

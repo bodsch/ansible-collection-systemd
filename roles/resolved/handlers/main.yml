@@ -1,0 +1,13 @@
+---
+
+- name: restart systemd-resolved
+  become: true
+  ansible.builtin.service:
+    name: "{{ systemd_resolved_system_service.service }}"
+    state: restarted
+  when:
+    - not running_in_check_mode
+    - systemd_resolved_unit_present | default(false)
+    - systemd_resolved_system_service.state != 'stopped'
+
+...
